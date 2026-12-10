@@ -1,4 +1,5 @@
 import time
+import re
 import requests
 import threading
 import os
@@ -23,19 +24,21 @@ genai.configure(api_key=GOOGLE_API_KEY)
 GEMINI_MODEL = "gemini-2.5-flash"
 
 # =========================================================
-# ✍️ [ ADMIN INPUT ] - ဆီလုပ်ငန်းသတင်းများ ရေးထည့်ရန်နေရာ
+# [ ADMIN INPUT ] - Default Admin Message
 # =========================================================
 ADMIN_MESSAGE = """● QR စနစ်ဖြင့်တစ်နိုင်ငံလုံး ဆိုင်ပေါင်း ၁၉၂၇ ဆိုင်တပ်ဆင်ရောင်းချ ပေးနေပါသည်
 ● မန်ဘာများအားလုံး မိမိတို့ ပိုင်ဆိုင်မှုကို သေချာ စီမံခန့်ခွဲကြပါရန်။"""
 
 # =========================================================
-# 💵 [ MANUAL MOPS INPUT ] - MOPs Mogas နှင့် MOPs Gasoline ဈေးထည့်ရန်
+# [ DEFAULT MOPS INPUT ] - Updated dynamically via Telegram "Mogas" & "Gasoline"
 # =========================================================
 MOPS_MOGAS_PRICE = 95.70
 MOPS_GASOLINE_PRICE = 128.26
-MOPS_MOGAS_TREND = "up"      # "up" = green ▲ BUY, "down" = red ▼ SELL
-MOPS_GASOLINE_TREND = "up"   # "up" = green ▲ BUY, "down" = red ▼ SELL
+MOPS_MOGAS_TREND = "up"
+MOPS_GASOLINE_TREND = "up"
 # =========================================================
+
+cache_lock = threading.Lock()
 
 current_market_cache = {
     "prices": {"WTI": 71.70, "BRENT": 76.00},
@@ -360,7 +363,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
         async function syncAll() {
             try {
-                const res = await fetch('/api/market');
+                const res = await fetch('/api/market?refresh=1');
                 const d = await res.json();
                 document.getElementById('syncTime').innerText = d.last_update;
 
@@ -421,14 +424,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 </body>
 </html>"""
 
-@app.route('/')
-def home():
-    return render_template_string(DASHBOARD_HTML, data=current_market_cache)
-
-@app.route('/api/market')
-def api_market():
-    return jsonify(current_market_cache)
-
 bot = telebot.TeleBot(TG_TOKEN)
 
 def ask_gemini(prompt: str) -> str:
@@ -445,7 +440,8 @@ def ask_gemini(prompt: str) -> str:
 def translate_for_admin_output(raw_text: str) -> str:
     clean_input = raw_text.strip()
     if not clean_input:
-        return current_market_cache["admin_output"]
+        with cache_lock:
+            return current_market_cache["admin_output"]
 
     prompt = (
         "Translate and format the following text into clear, natural Burmese for a live market dashboard ADMIN OUTPUT box. "
@@ -467,19 +463,37 @@ def translate_for_admin_output(raw_text: str) -> str:
             formatted.append(f"● {item}")
     return "\n".join(formatted) if formatted else clean_input
 
-def post_to_facebook_page(message: str):
-    if not FB_PAGE_ACCESS_TOKEN or FB_PAGE_ACCESS_TOKEN == "YOUR_PAGE_ACCESS_TOKEN_HERE":
-        return
-    try:
-        url = f"https://graph.facebook.com/v19.0/{FB_PAGE_ID}/feed"
-        payload = {
-            "message": message.replace("**", ""),
-            "access_token": FB_PAGE_ACCESS_TOKEN
-        }
-        res = requests.post(url, data=payload, timeout=15)
-        print("FB Page Post Response:", res.status_code, res.text, flush=True)
-    except Exception as e:
-        print(f"FB Page Post Error: {e}", flush=True)
+def parse_and_update_mops_from_text(text: str) -> list:
+    updated = []
+    mogas_match = re.search(r'(?:mops\s*)?mogas[^0-9\n]*([0-9]+(?:\.[0-9]+)?)', text, re.IGNORECASE)
+    gasoline_match = re.search(r'(?:mops\s*)?gasoline[^0-9\n]*([0-9]+(?:\.[0-9]+)?)', text, re.IGNORECASE)
+
+    with cache_lock:
+        if mogas_match:
+            val = float(mogas_match.group(1))
+            prev = current_market_cache["mops_prices"]["MOGAS"]
+            trend = "up" if val >= prev else "down"
+            current_market_cache["mops_prices"]["MOGAS"] = val
+            current_market_cache["mops_display"]["MOGAS"] = f"${val:,.2f}"
+            current_market_cache["mops_trends"]["MOGAS"] = trend
+            current_market_cache["mogas_gauge"] = 68 if trend == "up" else 36
+            updated.append(f"MOPs Mogas: ${val:,.2f} ({'▲ BUY' if trend == 'up' else '▼ SELL'})")
+
+        if gasoline_match:
+            val = float(gasoline_match.group(1))
+            prev = current_market_cache["mops_prices"]["GASOLINE"]
+            trend = "up" if val >= prev else "down"
+            current_market_cache["mops_prices"]["GASOLINE"] = val
+            current_market_cache["mops_display"]["GASOLINE"] = f"${val:,.2f}"
+            current_market_cache["mops_trends"]["GASOLINE"] = trend
+            current_market_cache["gasoline_gauge"] = 68 if trend == "up" else 36
+            updated.append(f"MOPs Gasoline: ${val:,.2f} ({'▲ BUY' if trend == 'up' else '▼ SELL'})")
+
+        if updated:
+            current_market_cache["last_mops_text"] = text.strip()
+            current_market_cache["last_update"] = time.strftime("%I:%M %p")
+
+    return updated
 
 def fetch_oil_headlines() -> list:
     headlines = []
@@ -490,7 +504,7 @@ def fetch_oil_headlines() -> list:
     ]
     for url in feeds:
         try:
-            res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
+            res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
             root = ET.fromstring(res.content)
             for item in root.findall('.//item')[:3]:
                 title_el = item.find('title')
@@ -504,9 +518,12 @@ def fetch_oil_headlines() -> list:
 
 def update_ai_analysis(prices):
     headlines = fetch_oil_headlines()
-    current_market_cache["headlines"] = headlines
-    raw_news = " | ".join(headlines) if headlines else "Crude oil and refined fuel markets are adjusting to supply and demand signals."
+    with cache_lock:
+        current_market_cache["headlines"] = headlines
+        mogas_p = current_market_cache["mops_prices"]["MOGAS"]
+        gasoline_p = current_market_cache["mops_prices"]["GASOLINE"]
 
+    raw_news = " | ".join(headlines) if headlines else "Crude oil and refined fuel markets are adjusting to supply and demand signals."
     prompt = (
         "Analyze the following oil prices and energy market news to provide a brief 3-bullet-point summary in Burmese. "
         "Keep it short, clear, and highly focused on petroleum/crude oil trends.\n\n"
@@ -526,7 +543,7 @@ def update_ai_analysis(prices):
     spread = round(brent_val - wti_val, 2)
     fallback_lines = [
         f"● WTI: ${wti_val:,.2f} | Brent: ${brent_val:,.2f} | Spread: ${spread:,.2f}",
-        f"● MOPs Mogas: ${MOPS_MOGAS_PRICE:,.2f} | MOPs Gasoline: ${MOPS_GASOLINE_PRICE:,.2f}",
+        f"● MOPs Mogas: ${mogas_p:,.2f} | MOPs Gasoline: ${gasoline_p:,.2f}",
     ]
     if headlines:
         fallback_lines.append(f"● {headlines[0]}")
@@ -536,8 +553,8 @@ def update_ai_analysis(prices):
 
 def fetch_binance_symbol_intel(symbol: str) -> dict:
     base_url = "https://data-api.binance.vision/api/v3"
-    t_res = requests.get(f"{base_url}/ticker/24hr", params={"symbol": symbol}, timeout=8).json()
-    k_res = requests.get(f"{base_url}/klines", params={"symbol": symbol, "interval": "4h", "limit": 14}, timeout=8).json()
+    t_res = requests.get(f"{base_url}/ticker/24hr", params={"symbol": symbol}, timeout=6).json()
+    k_res = requests.get(f"{base_url}/klines", params={"symbol": symbol, "interval": "4h", "limit": 14}, timeout=6).json()
 
     closes = [float(c[4]) for c in k_res]
     latest = k_res[-1]
@@ -571,7 +588,7 @@ def fetch_binance_crypto_headlines() -> str:
     ]
     for feed_url in feeds:
         try:
-            res = requests.get(feed_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
+            res = requests.get(feed_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
             root = ET.fromstring(res.content)
             for item in root.findall('.//item')[:3]:
                 title_el = item.find('title')
@@ -605,14 +622,15 @@ def generate_btc_eth_ai_report() -> str:
     eth = fetch_binance_symbol_intel("ETHUSDT")
     news = fetch_binance_crypto_headlines()
 
-    current_market_cache["crypto"] = {
-        "BTC": f"${btc['price']:,.2f}",
-        "BTC_CHG": f"{btc['change_24h']:+.2f}%",
-        "BTC_TREND": "up" if btc["change_24h"] >= 0 else "down",
-        "ETH": f"${eth['price']:,.2f}",
-        "ETH_CHG": f"{eth['change_24h']:+.2f}%",
-        "ETH_TREND": "up" if eth["change_24h"] >= 0 else "down",
-    }
+    with cache_lock:
+        current_market_cache["crypto"] = {
+            "BTC": f"${btc['price']:,.2f}",
+            "BTC_CHG": f"{btc['change_24h']:+.2f}%",
+            "BTC_TREND": "up" if btc["change_24h"] >= 0 else "down",
+            "ETH": f"${eth['price']:,.2f}",
+            "ETH_CHG": f"{eth['change_24h']:+.2f}%",
+            "ETH_TREND": "up" if eth["change_24h"] >= 0 else "down",
+        }
 
     prompt = f"""
     Translate and analyze the live Binance BTC & ETH market metrics, latest news, and macro context (Fed rate at 4.00%-4.25% and US CPI 3.7% YoY / Core CPI 2.9% YoY) directly into clear, natural Burmese for a live market dashboard and Telegram bot.
@@ -640,7 +658,9 @@ def generate_btc_eth_ai_report() -> str:
     else:
         ai_summary = build_dynamic_burmese_fallback(btc, eth, news)
 
-    current_market_cache["binance_report"] = ai_summary
+    with cache_lock:
+        current_market_cache["binance_report"] = ai_summary
+        current_market_cache["last_update"] = time.strftime("%I:%M %p")
 
     btc_arrow = "▲" if btc["change_24h"] >= 0 else "▼"
     eth_arrow = "▲" if eth["change_24h"] >= 0 else "▼"
@@ -663,7 +683,7 @@ def fetch_yahoo_oil_price(symbol):
     try:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1m&range=1d"
         headers = {'User-Agent': 'Mozilla/5.0'}
-        response = requests.get(url, headers=headers, timeout=6).json()
+        response = requests.get(url, headers=headers, timeout=5).json()
         meta = response['chart']['result'][0]['meta']
         price = meta['regularMarketPrice']
         prev_close = meta['previousClose']
@@ -673,10 +693,12 @@ def fetch_yahoo_oil_price(symbol):
         print(f"Yahoo Finance error for {symbol}: {e}", flush=True)
         return None, None
 
-def update_dashboard_data():
-    prices = current_market_cache["prices"].copy()
-    disp = current_market_cache["display_prices"].copy()
-    trends = current_market_cache["trends"].copy()
+def update_dashboard_data(refresh_crypto: bool = False):
+    with cache_lock:
+        prices = current_market_cache["prices"].copy()
+        disp = current_market_cache["display_prices"].copy()
+        trends = current_market_cache["trends"].copy()
+        mops_trends = current_market_cache["mops_trends"].copy()
 
     wti_p, wti_t = fetch_yahoo_oil_price("CL=F")
     if wti_p:
@@ -694,24 +716,49 @@ def update_dashboard_data():
     for key in ["WTI", "BRENT"]:
         disp[key] = f"${prices[key]:,.2f}"
 
-    mops_prices = {"MOGAS": MOPS_MOGAS_PRICE, "GASOLINE": MOPS_GASOLINE_PRICE}
-    mops_display = {
-        "MOGAS": f"${MOPS_MOGAS_PRICE:,.2f}",
-        "GASOLINE": f"${MOPS_GASOLINE_PRICE:,.2f}"
-    }
-    mops_trends = {"MOGAS": MOPS_MOGAS_TREND, "GASOLINE": MOPS_GASOLINE_TREND}
+    with cache_lock:
+        current_market_cache["prices"] = prices
+        current_market_cache["display_prices"] = disp
+        current_market_cache["trends"] = trends
+        current_market_cache["last_update"] = time.strftime("%I:%M %p")
+        current_market_cache["wti_gauge"] = 68 if trends["WTI"] == "up" else 38
+        current_market_cache["brent_gauge"] = 70 if trends["BRENT"] == "up" else 40
+        current_market_cache["mogas_gauge"] = 65 if mops_trends["MOGAS"] == "up" else 38
+        current_market_cache["gasoline_gauge"] = 66 if mops_trends["GASOLINE"] == "up" else 38
 
-    current_market_cache["prices"] = prices
-    current_market_cache["display_prices"] = disp
-    current_market_cache["trends"] = trends
-    current_market_cache["mops_prices"] = mops_prices
-    current_market_cache["mops_display"] = mops_display
-    current_market_cache["mops_trends"] = mops_trends
-    current_market_cache["last_update"] = time.strftime("%I:%M %p")
-    current_market_cache["wti_gauge"] = 68 if trends["WTI"] == "up" else 38
-    current_market_cache["brent_gauge"] = 70 if trends["BRENT"] == "up" else 40
-    current_market_cache["mogas_gauge"] = 65 if mops_trends["MOGAS"] == "up" else 38
-    current_market_cache["gasoline_gauge"] = 66 if mops_trends["GASOLINE"] == "up" else 38
+    if refresh_crypto:
+        try:
+            generate_btc_eth_ai_report()
+        except Exception as e:
+            print(f"On-demand crypto refresh error: {e}", flush=True)
+
+@app.route('/')
+def home():
+    update_dashboard_data(refresh_crypto=True)
+    with cache_lock:
+        snapshot = {
+            "prices": current_market_cache["prices"].copy(),
+            "display_prices": current_market_cache["display_prices"].copy(),
+            "trends": current_market_cache["trends"].copy(),
+            "mops_prices": current_market_cache["mops_prices"].copy(),
+            "mops_display": current_market_cache["mops_display"].copy(),
+            "mops_trends": current_market_cache["mops_trends"].copy(),
+            "crypto": current_market_cache["crypto"].copy(),
+            "last_update": current_market_cache["last_update"],
+            "wti_gauge": current_market_cache["wti_gauge"],
+            "brent_gauge": current_market_cache["brent_gauge"],
+            "mogas_gauge": current_market_cache["mogas_gauge"],
+            "gasoline_gauge": current_market_cache["gasoline_gauge"],
+            "binance_report": current_market_cache["binance_report"],
+            "admin_output": current_market_cache["admin_output"],
+        }
+    return render_template_string(DASHBOARD_HTML, data=snapshot)
+
+@app.route('/api/market')
+def api_market():
+    update_dashboard_data(refresh_crypto=True)
+    with cache_lock:
+        return jsonify(current_market_cache)
 
 @bot.message_handler(commands=['start'])
 def handle_start(m):
@@ -722,23 +769,26 @@ def handle_start(m):
         bot.reply_to(m, f"⚠️ Error: {e}")
 
 @bot.message_handler(func=lambda m: True)
-def handle_admin_copy_text(m):
+def handle_telegram_updates(m):
     if not m.text:
         return
     txt = m.text.strip()
     if txt.startswith("/"):
         return
-    if CRYPTO_PRIVATE_CHAT_ID != 0 and m.chat.id != CRYPTO_PRIVATE_CHAT_ID:
-        return
+
     try:
+        mops_updated = parse_and_update_mops_from_text(txt)
         mm_admin = translate_for_admin_output(txt)
-        current_market_cache["admin_output"] = mm_admin
-        current_market_cache["last_update"] = time.strftime("%I:%M %p")
-        bot.reply_to(
-            m,
-            "✅ ADMIN OUTPUT နေရာမှာ မြန်မာဘာသာပြန် ထည့်ပေးပြီးပါပြီ။\n\n"
-            f"✍️ ADMIN OUTPUT:\n{mm_admin}"
-        )
+
+        with cache_lock:
+            current_market_cache["admin_output"] = mm_admin
+            current_market_cache["last_update"] = time.strftime("%I:%M %p")
+
+        reply_parts = ["✅ Dashboard မှာ Update ထည့်ပေးပြီးပါပြီ။"]
+        if mops_updated:
+            reply_parts.append("⛽ MOPS Update:\n• " + "\n• ".join(mops_updated))
+        reply_parts.append(f"✍️ ADMIN OUTPUT:\n{mm_admin}")
+        bot.reply_to(m, "\n\n".join(reply_parts))
     except Exception as e:
         bot.reply_to(m, f"⚠️ Error: {e}")
 
@@ -776,38 +826,28 @@ def polling_worker():
                 print(f"Bot polling crash, restarting...: {e}", flush=True)
                 time.sleep(5)
 
-def dashboard_loop():
+def auto_4h_loop():
     while True:
-        update_dashboard_data()
-        time.sleep(300)
-
-def telegram_loop():
-    while True:
-        try:
-            update_dashboard_data()
-            current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
-            if GROUP_CHAT_ID != 0:
-                bot.send_message(GROUP_CHAT_ID, current_market_cache["ai_news"])
-        except Exception as e:
-            print(f"Telegram loop error: {e}", flush=True)
         time.sleep(14400)
-
-def crypto_ai_loop():
-    while True:
         try:
+            update_dashboard_data(refresh_crypto=True)
+            with cache_lock:
+                prices_snap = current_market_cache["prices"].copy()
+            ai_news_txt = update_ai_analysis(prices_snap)
+            with cache_lock:
+                current_market_cache["ai_news"] = ai_news_txt
+            if GROUP_CHAT_ID != 0:
+                bot.send_message(GROUP_CHAT_ID, ai_news_txt)
             if CRYPTO_PRIVATE_CHAT_ID != 0:
                 report = generate_btc_eth_ai_report()
                 bot.send_message(CRYPTO_PRIVATE_CHAT_ID, report)
-                print("Auto 4H Crypto AI report sent.", flush=True)
+            print("Auto 4H report & dashboard sync completed.", flush=True)
         except Exception as e:
-            print(f"Crypto AI loop error: {e}", flush=True)
-        time.sleep(14400)
+            print(f"Auto 4H loop error: {e}", flush=True)
 
 def start_background_services():
     threading.Thread(target=polling_worker, daemon=True).start()
-    threading.Thread(target=dashboard_loop, daemon=True).start()
-    threading.Thread(target=telegram_loop, daemon=True).start()
-    threading.Thread(target=crypto_ai_loop, daemon=True).start()
+    threading.Thread(target=auto_4h_loop, daemon=True).start()
 
 start_background_services()
 

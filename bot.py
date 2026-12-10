@@ -66,8 +66,7 @@ current_market_cache = {
     "admin_output": ADMIN_MESSAGE
 }
 
-DASHBOARD_HTML = """
-<!DOCTYPE html>
+DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -104,7 +103,6 @@ DASHBOARD_HTML = """
             padding: 16px 12px 36px;
         }
         .wrap { max-width: 1200px; margin: 0 auto; width: 100%; }
-
         .banner-8k {
             background: linear-gradient(145deg, rgba(13, 22, 43, 0.96), rgba(7, 11, 22, 0.98));
             border: 1px solid rgba(0, 229, 255, 0.35);
@@ -142,17 +140,14 @@ DASHBOARD_HTML = """
             border: 1px solid rgba(0, 229, 255, 0.45); border-radius: 8px;
             padding: 4px 12px; font-weight: 800; font-size: 0.76rem; cursor: pointer;
         }
-
         .sec-title {
             margin: 18px 0 10px;
             font-size: 0.84rem; font-weight: 800; letter-spacing: 0.7px; text-transform: uppercase;
             color: var(--cyan-8k);
         }
-
         .grid-6 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
         .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
         .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-
         .card-8k {
             background: var(--card-8k);
             border: 1px solid var(--border-8k);
@@ -161,22 +156,18 @@ DASHBOARD_HTML = """
             min-width: 0;
             box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
         }
-
         .asset-wti { border-top: 3px solid #00e5ff; }
         .asset-brent { border-top: 3px solid #38bdf8; }
         .asset-mogas { border-top: 3px solid #ffd166; }
         .asset-gasoline { border-top: 3px solid #ff9f1c; }
         .asset-btc { border-top: 3px solid #f7931a; }
         .asset-eth { border-top: 3px solid #b57bff; }
-
         .asset-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px; }
         .asset-name { font-size: 0.86rem; font-weight: 800; color: var(--muted-8k); }
         .asset-tag { font-size: 0.66rem; font-weight: 800; padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,0.06); color: #cbd5e1; white-space: nowrap; }
-
         .price-8k { font-size: 1.5rem; font-weight: 800; margin-bottom: 10px; }
         .price-up { color: var(--emerald-8k); }
         .price-down { color: var(--crimson-8k); }
-
         .sign-pill {
             display: inline-flex; align-items: center; gap: 5px;
             padding: 4px 11px; border-radius: 999px;
@@ -184,7 +175,6 @@ DASHBOARD_HTML = """
         }
         .sign-up { background: var(--emerald-bg); color: var(--emerald-8k); border: 1px solid rgba(0, 245, 155, 0.45); }
         .sign-down { background: var(--crimson-bg); color: var(--crimson-8k); border: 1px solid rgba(255, 51, 102, 0.45); }
-
         .panel-head {
             font-size: 0.88rem; font-weight: 800; margin-bottom: 10px;
             padding-bottom: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.16);
@@ -202,19 +192,15 @@ DASHBOARD_HTML = """
             border: 1px solid rgba(181, 123, 255, 0.42);
             background: linear-gradient(160deg, rgba(25, 15, 45, 0.52), rgba(12, 19, 36, 0.94));
         }
-
-        /* Compact Gauges to fit screen cleanly */
         .gauge-8k { text-align: center; padding: 10px 8px; }
         .gauge-lbl { font-size: 0.74rem; font-weight: 800; color: var(--muted-8k); margin-bottom: 2px; }
-        .gauge-chart-wrap { width: 100%; max-width: 150px; margin: 0 auto; overflow: hidden; }
-
+        .gauge-chart-wrap { width: 100%; max-width: 145px; margin: 0 auto; overflow: hidden; }
         .foot-8k {
             margin-top: 20px; text-align: center; padding: 12px;
             border-radius: 12px; background: var(--crimson-bg);
             border: 1px solid rgba(255, 51, 102, 0.35); color: #ff9eb5;
             font-size: 0.8rem; font-weight: 800;
         }
-
         @media (max-width: 900px) {
             .grid-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -240,7 +226,6 @@ DASHBOARD_HTML = """
             </div>
         </div>
 
-        <!-- 6 Core Assets: WTI, Brent, MOPs Mogas, MOPs Gasoline, BTC, ETH -->
         <div class="sec-title">WTI • Brent • MOPs Mogas • MOPs Gasoline • BTC • ETH</div>
         <div class="grid-6">
             <div class="card-8k asset-wti">
@@ -310,7 +295,6 @@ DASHBOARD_HTML = """
             </div>
         </div>
 
-        <!-- Binance Report & Admin Output -->
         <div class="sec-title">BINANCE REPORT & ADMIN OUTPUT</div>
         <div class="grid-2">
             <div class="card-8k binance-box-8k">
@@ -330,7 +314,6 @@ DASHBOARD_HTML = """
             </div>
         </div>
 
-        <!-- Compact Sentiment Gauges -->
         <div class="sec-title">SENTIMENT</div>
         <div class="grid-4">
             <div class="card-8k gauge-8k"><div class="gauge-lbl">WTI</div><div class="gauge-chart-wrap"><div id="gWti"></div></div></div>
@@ -346,7 +329,7 @@ DASHBOARD_HTML = """
         function buildGauge(sel, score) {
             return new ApexCharts(document.querySelector(sel), {
                 series: [score],
-                chart: { type: 'radialBar', width: 145, height: 105, sparkline: { enabled: true } },
+                chart: { type: 'radialBar', width: 140, height: 100, sparkline: { enabled: true } },
                 plotOptions: {
                     radialBar: {
                         startAngle: -90, endAngle: 90,
@@ -436,8 +419,7 @@ DASHBOARD_HTML = """
         setInterval(syncAll, 60000);
     </script>
 </body>
-</html>
-"""
+</html>"""
 
 @app.route('/')
 def home():
@@ -737,4 +719,40 @@ def polling_worker():
                 print(f"Bot polling crash, restarting...: {e}", flush=True)
                 time.sleep(5)
 
-def
+def dashboard_loop():
+    while True:
+        update_dashboard_data()
+        time.sleep(300)
+
+def telegram_loop():
+    while True:
+        try:
+            update_dashboard_data()
+            current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
+            if GROUP_CHAT_ID != 0:
+                bot.send_message(GROUP_CHAT_ID, current_market_cache["ai_news"])
+        except Exception as e:
+            print(f"Telegram loop error: {e}", flush=True)
+        time.sleep(14400)
+
+def crypto_ai_loop():
+    while True:
+        try:
+            if CRYPTO_PRIVATE_CHAT_ID != 0:
+                report = generate_btc_eth_ai_report()
+                bot.send_message(CRYPTO_PRIVATE_CHAT_ID, report)
+                print("Auto 4H Crypto AI report sent.", flush=True)
+        except Exception as e:
+            print(f"Crypto AI loop error: {e}", flush=True)
+        time.sleep(14400)
+
+def start_background_services():
+    threading.Thread(target=polling_worker, daemon=True).start()
+    threading.Thread(target=dashboard_loop, daemon=True).start()
+    threading.Thread(target=telegram_loop, daemon=True).start()
+    threading.Thread(target=crypto_ai_loop, daemon=True).start()
+
+start_background_services()
+
+if __name__ == "__main__":
+    app.run(host='0.0.0.0', port=int(os.environ.get("PORT", 10000)))

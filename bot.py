@@ -5,7 +5,7 @@ import os
 import xml.etree.ElementTree as ET
 from flask import Flask, render_template_string
 import telebot
-from google import genai
+import google.generativeai as genai
 
 app = Flask('')
 
@@ -19,7 +19,7 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "AIzaSyAKM5IAugwBdKxrWQ__igkDwjwITW
 FB_PAGE_ID = os.getenv("FB_PAGE_ID", "61596981080298")
 FB_PAGE_ACCESS_TOKEN = os.getenv("FB_PAGE_ACCESS_TOKEN", "YOUR_PAGE_ACCESS_TOKEN_HERE")
 
-client = genai.Client(api_key=GOOGLE_API_KEY)
+genai.configure(api_key=GOOGLE_API_KEY)
 GEMINI_MODEL = "gemini-2.5-flash"
 
 # =========================================================
@@ -201,10 +201,8 @@ def home():
 bot = telebot.TeleBot(TG_TOKEN)
 
 def ask_gemini(prompt: str) -> str:
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=prompt,
-    )
+    model = genai.GenerativeModel(GEMINI_MODEL)
+    response = model.generate_content(prompt)
     return response.text.strip() if (response and response.text) else ""
 
 def post_to_facebook_page(message: str):

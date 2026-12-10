@@ -426,42 +426,90 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
 bot = telebot.TeleBot(TG_TOKEN)
 
-def ask_gemini(prompt: str) -> str:
-    if not GOOGLE_API_KEY:
+def free_translate_chunk_to_my(text: str) -> str:
+    clean = text.strip()
+    if not clean:
         return ""
     try:
-        model = genai.GenerativeModel(GEMINI_MODEL)
-        response = model.generate_content(prompt)
-        return response.text.strip() if (response and response.text) else ""
+        res = requests.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "auto", "tl": "my", "dt": "t", "q": clean},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=6,
+        )
+        if res.status_code == 200:
+            data = res.json()
+            if data and isinstance(data, list) and data[0]:
+                return "".join(part[0] for part in data[0] if part and part[0]).strip()
     except Exception as e:
-        print(f"Gemini generate error: {e}", flush=True)
+        print(f"Free translate error: {e}", flush=True)
+    return clean
+
+def translate_text_to_my(text: str) -> str:
+    clean_input = text.strip()
+    if not clean_input:
         return ""
+
+    if GOOGLE_API_KEY and GOOGLE_API_KEY.startswith("AIza"):
+        try:
+            model = genai.GenerativeModel(GEMINI_MODEL)
+            prompt = (
+                "Translate the following text into clear, natural Burmese. "
+                "Keep numbers, prices, and percentages accurate. Do not use ** or __ or * symbols.\n\n"
+                f"{clean_input}"
+            )
+            response = model.generate_content(prompt)
+            if response and response.text and len(response.text.strip()) > 3:
+                return response.text.replace("**", "").replace("__", "").strip()
+        except Exception as e:
+            print(f"Gemini generate error: {e}", flush=True)
+
+    lines = [ln.strip() for ln in clean_input.splitlines() if ln.strip()]
+    filtered = []
+    for ln in lines:
+        low = ln.lower()
+        if "install binance app" in low or low.startswith("http://") or low.startswith("https://"):
+            continue
+        item = ln.lstrip("-•*0123456789. ").strip()
+        if item:
+            filtered.append(item)
+
+    if not filtered:
+        return clean_input
+
+    translated_lines = []
+    batch = []
+    batch_len = 0
+
+    def flush_batch():
+        nonlocal batch, batch_len
+        if not batch:
+            return
+        joined = "\n".join(batch)
+        tr = free_translate_chunk_to_my(joined)
+        for tr_line in tr.splitlines():
+            t = tr_line.strip().lstrip("●•-* ").strip()
+            if t:
+                translated_lines.append(f"● {t}")
+        batch = []
+        batch_len = 0
+
+    for item in filtered:
+        if batch_len + len(item) > 700:
+            flush_batch()
+        batch.append(item)
+        batch_len += len(item) + 1
+    flush_batch()
+
+    return "\n".join(translated_lines) if translated_lines else clean_input
 
 def translate_for_admin_output(raw_text: str) -> str:
     clean_input = raw_text.strip()
     if not clean_input:
         with cache_lock:
             return current_market_cache["admin_output"]
-
-    prompt = (
-        "Translate and format the following text into clear, natural Burmese for a live market dashboard ADMIN OUTPUT box. "
-        "Keep numbers, prices, percentages, and key points accurate. Do not use ** or __ or * markdown symbols.\n\n"
-        f"{clean_input}"
-    )
-    ai_out = ask_gemini(prompt)
-    if ai_out and len(ai_out.strip()) > 3:
-        return ai_out.replace("**", "").replace("__", "").strip()
-
-    lines = [ln.strip() for ln in clean_input.splitlines() if ln.strip()]
-    formatted = []
-    for ln in lines:
-        low = ln.lower()
-        if "install binance app" in low or "http://" in low or "https://" in low:
-            continue
-        item = ln.lstrip("-•*0123456789. ").strip()
-        if item:
-            formatted.append(f"● {item}")
-    return "\n".join(formatted) if formatted else clean_input
+    translated = translate_text_to_my(clean_input)
+    return translated if translated else clean_input
 
 def parse_and_update_mops_from_text(text: str) -> list:
     updated = []
@@ -523,33 +571,19 @@ def update_ai_analysis(prices):
         mogas_p = current_market_cache["mops_prices"]["MOGAS"]
         gasoline_p = current_market_cache["mops_prices"]["GASOLINE"]
 
-    raw_news = " | ".join(headlines) if headlines else "Crude oil and refined fuel markets are adjusting to supply and demand signals."
-    prompt = (
-        "Analyze the following oil prices and energy market news to provide a brief 3-bullet-point summary in Burmese. "
-        "Keep it short, clear, and highly focused on petroleum/crude oil trends.\n\n"
-        f"Prices: WTI={prices['WTI']}, Brent={prices['BRENT']}\n"
-        f"News: {raw_news}\n\n"
-        "Requirements:\n"
-        "1. Output exactly 3 bullet points starting with '●'.\n"
-        "2. Write completely in clean Burmese language.\n"
-        "3. Do NOT mention gold, cryptocurrency, bitcoin, or currency indexes."
-    )
-    text = ask_gemini(prompt)
-    if text and len(text) > 10:
-        return text.replace("**", "").replace("__", "")
-
     wti_val = prices["WTI"]
     brent_val = prices["BRENT"]
     spread = round(brent_val - wti_val, 2)
-    fallback_lines = [
+    lines = [
         f"● WTI: ${wti_val:,.2f} | Brent: ${brent_val:,.2f} | Spread: ${spread:,.2f}",
         f"● MOPs Mogas: ${mogas_p:,.2f} | MOPs Gasoline: ${gasoline_p:,.2f}",
     ]
     if headlines:
-        fallback_lines.append(f"● {headlines[0]}")
+        tr_news = free_translate_chunk_to_my(headlines[0])
+        lines.append(f"● {tr_news}")
     else:
-        fallback_lines.append("● Global energy supply and demand tracking active.")
-    return "\n".join(fallback_lines)
+        lines.append("● ရေနံနှင့် စွမ်းအင်ဈေးကွက် သတင်းများကို ဆက်လက် စောင့်ကြည့်နေပါသည်။")
+    return "\n".join(lines)
 
 def fetch_binance_symbol_intel(symbol: str) -> dict:
     base_url = "https://data-api.binance.vision/api/v3"
@@ -605,13 +639,14 @@ def build_dynamic_burmese_fallback(btc: dict, eth: dict, news: str) -> str:
     eth_trend_mm = "4H SMA7 က SMA14 အထက်မှာ ရှိနေပြီး ဝယ်အားဘက် ပိုသာနေပါတယ်" if eth["sma_7_4h"] >= eth["sma_14_4h"] else "4H SMA7 က SMA14 အောက်မှာ ရှိနေပြီး ရောင်းအားဖိအား ရှိနေပါတယ်"
     btc_bias = "▲ Bullish" if btc["sma_7_4h"] >= btc["sma_14_4h"] else "▼ Bearish"
     eth_bias = "▲ Bullish" if eth["sma_7_4h"] >= eth["sma_14_4h"] else "▼ Bearish"
+    news_my = free_translate_chunk_to_my(news[:160])
 
     return (
         "📌 Live ဈေးကွက်သုံးသပ်ချက် (မြန်မာဘာသာ):\n"
         f"● BTC (${btc['price']:,.2f}, 24H {btc['change_24h']:+.2f}%): {btc_trend_mm} (Buy {btc['buy_pressure_pct']}% / Sell {btc['sell_pressure_pct']}%)။\n"
         f"● ETH (${eth['price']:,.2f}, 24H {eth['change_24h']:+.2f}%): {eth_trend_mm} (Buy {eth['buy_pressure_pct']}% / Sell {eth['sell_pressure_pct']}%)။\n"
         "● Macro (Fed & US CPI): Fed အတိုးနှုန်း 4.00%–4.25% သို့ တိုးထားမှုနှင့် US CPI 3.7% YoY / Core 2.9% YoY ဖောင်းပွမှု အခြေအနေများကြောင့် Crypto ဈေးကွက် အတက်အကျကို စောင့်ကြည့်ရပါမည်။\n"
-        f"● နောက်ဆုံးသတင်းအကျဉ်း: {news[:140]}\n\n"
+        f"● နောက်ဆုံးသတင်းအကျဉ်း: {news_my}\n\n"
         "🛡️ Support / Resistance:\n"
         f"● BTC: Support ${btc['low_24h']:,.2f} | Resistance ${btc['high_24h']:,.2f} ({btc_bias})\n"
         f"● ETH: Support ${eth['low_24h']:,.2f} | Resistance ${eth['high_24h']:,.2f} ({eth_bias})"
@@ -632,31 +667,7 @@ def generate_btc_eth_ai_report() -> str:
             "ETH_TREND": "up" if eth["change_24h"] >= 0 else "down",
         }
 
-    prompt = f"""
-    Translate and analyze the live Binance BTC & ETH market metrics, latest news, and macro context (Fed rate at 4.00%-4.25% and US CPI 3.7% YoY / Core CPI 2.9% YoY) directly into clear, natural Burmese for a live market dashboard and Telegram bot.
-    Do NOT use markdown symbols like ** or __ or *. Use plain text and emojis only.
-
-    Live BTCUSDT Metrics: {btc}
-    Live ETHUSDT Metrics: {eth}
-    Live Headlines: {news}
-
-    Structure your Burmese output into:
-    📌 ဈေးကွက်သုံးသပ်ချက် (Live AI):
-    (Translate & explain the latest headlines, Fed rate 4.00%-4.25%, and US CPI 3.7% YoY / Core 2.9% YoY impact on BTC & ETH in Burmese)
-
-    ⚖️ ဝယ်အား/ရောင်းအား နှင့် SMA သုံးသပ်ချက်:
-    (Explain BTC and ETH 4H Buy/Sell % and SMA7 vs SMA14 in Burmese)
-
-    🛡️ Support / Resistance:
-    ● BTC: Support & Resistance in Burmese
-    ● ETH: Support & Resistance in Burmese
-    """
-
-    ai_summary = ask_gemini(prompt)
-    if ai_summary and len(ai_summary.strip()) > 20:
-        ai_summary = ai_summary.replace("**", "").replace("__", "").strip()
-    else:
-        ai_summary = build_dynamic_burmese_fallback(btc, eth, news)
+    ai_summary = build_dynamic_burmese_fallback(btc, eth, news)
 
     with cache_lock:
         current_market_cache["binance_report"] = ai_summary
@@ -784,7 +795,7 @@ def handle_telegram_updates(m):
             current_market_cache["admin_output"] = mm_admin
             current_market_cache["last_update"] = time.strftime("%I:%M %p")
 
-        reply_parts = ["✅ Dashboard မှာ Update ထည့်ပေးပြီးပါပြီ။"]
+        reply_parts = ["✅ Dashboard မှာ မြန်မာဘာသာပြန် Update ထည့်ပေးပြီးပါပြီ။"]
         if mops_updated:
             reply_parts.append("⛽ MOPS Update:\n• " + "\n• ".join(mops_updated))
         reply_parts.append(f"✍️ ADMIN OUTPUT:\n{mm_admin}")

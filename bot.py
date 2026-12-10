@@ -61,7 +61,7 @@ current_market_cache = {
     "gasoline_gauge": 66,
     "headlines": [],
     "ai_news": "● Global energy market headlines are being collected...",
-    "binance_report": "● Binance Report data is being updated...",
+    "binance_report": "● Binance AI Report data is being updated...",
     "last_mops_text": "MOPs Mogas & MOPs Gasoline Live Tracking Active.",
     "admin_output": ADMIN_MESSAGE
 }
@@ -181,7 +181,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             display: flex; align-items: center; justify-content: space-between; gap: 8px;
         }
         .panel-text {
-            font-size: 0.88rem; line-height: 1.72; color: #f1f5f9;
+            font-size: 0.88rem; line-height: 1.75; color: #f1f5f9;
             white-space: pre-line; word-break: break-word;
         }
         .admin-box-8k {
@@ -300,7 +300,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <div class="card-8k binance-box-8k">
                 <div class="panel-head" style="color: var(--violet-8k);">
                     <span>BINANCE REPORT</span>
-                    <span class="asset-tag">AUTO 4H</span>
+                    <span class="asset-tag">LIVE AI</span>
                 </div>
                 <div class="panel-text" id="binanceBox">{{ data.binance_report }}</div>
             </div>
@@ -541,7 +541,8 @@ def fetch_binance_crypto_headlines() -> str:
     headlines = []
     feeds = [
         "https://cointelegraph.com/rss/tag/bitcoin",
-        "https://cointelegraph.com/rss/tag/ethereum"
+        "https://cointelegraph.com/rss/tag/ethereum",
+        "https://www.coindesk.com/arc/outboundfeeds/rss/"
     ]
     for feed_url in feeds:
         try:
@@ -550,10 +551,29 @@ def fetch_binance_crypto_headlines() -> str:
             for item in root.findall('.//item')[:3]:
                 title_el = item.find('title')
                 if title_el is not None and title_el.text:
-                    headlines.append(title_el.text.strip())
+                    t = title_el.text.strip()
+                    if t and t not in headlines:
+                        headlines.append(t)
         except Exception:
             continue
     return " | ".join(headlines[:6]) if headlines else "No major breaking headlines in the last few hours."
+
+def build_dynamic_burmese_fallback(btc: dict, eth: dict, news: str) -> str:
+    btc_trend_mm = "4H SMA7 က SMA14 အထက်မှာ ရှိနေပြီး ဝယ်အားဘက် ပိုသာနေပါတယ်" if btc["sma_7_4h"] >= btc["sma_14_4h"] else "4H SMA7 က SMA14 အောက်မှာ ရှိနေပြီး ရောင်းအားဖိအား ရှိနေပါတယ်"
+    eth_trend_mm = "4H SMA7 က SMA14 အထက်မှာ ရှိနေပြီး ဝယ်အားဘက် ပိုသာနေပါတယ်" if eth["sma_7_4h"] >= eth["sma_14_4h"] else "4H SMA7 က SMA14 အောက်မှာ ရှိနေပြီး ရောင်းအားဖိအား ရှိနေပါတယ်"
+    btc_bias = "▲ Bullish" if btc["sma_7_4h"] >= btc["sma_14_4h"] else "▼ Bearish"
+    eth_bias = "▲ Bullish" if eth["sma_7_4h"] >= eth["sma_14_4h"] else "▼ Bearish"
+
+    return (
+        "📌 Live ဈေးကွက်သုံးသပ်ချက် (မြန်မာဘာသာ):\n"
+        f"● BTC (${btc['price']:,.2f}, 24H {btc['change_24h']:+.2f}%): {btc_trend_mm} (Buy {btc['buy_pressure_pct']}% / Sell {btc['sell_pressure_pct']}%)။\n"
+        f"● ETH (${eth['price']:,.2f}, 24H {eth['change_24h']:+.2f}%): {eth_trend_mm} (Buy {eth['buy_pressure_pct']}% / Sell {eth['sell_pressure_pct']}%)။\n"
+        "● Macro (Fed & US CPI): Fed အတိုးနှုန်း 4.00%–4.25% သို့ တိုးထားမှုနှင့် US CPI 3.7% YoY / Core 2.9% YoY ဖောင်းပွမှု အခြေအနေများကြောင့် Crypto ဈေးကွက် အတက်အကျကို စောင့်ကြည့်ရပါမည်။\n"
+        f"● နောက်ဆုံးသတင်းအကျဉ်း: {news[:140]}\n\n"
+        "🛡️ Support / Resistance:\n"
+        f"● BTC: Support ${btc['low_24h']:,.2f} | Resistance ${btc['high_24h']:,.2f} ({btc_bias})\n"
+        f"● ETH: Support ${eth['low_24h']:,.2f} | Resistance ${eth['high_24h']:,.2f} ({eth_bias})"
+    )
 
 def generate_btc_eth_ai_report() -> str:
     btc = fetch_binance_symbol_intel("BTCUSDT")
@@ -570,39 +590,32 @@ def generate_btc_eth_ai_report() -> str:
     }
 
     prompt = f"""
-    You are a Binance-style Spot & Futures Market Intelligence Analyst focusing ONLY on BTC and ETH.
-    Based on the live trading metrics and latest news below, write a clean, structured Burmese report.
-    Do NOT use markdown symbols like ** or __ or * in your output. Use plain text and emojis only.
+    Translate and analyze the live Binance BTC & ETH market metrics, latest news, and macro context (Fed rate at 4.00%-4.25% and US CPI 3.7% YoY / Core CPI 2.9% YoY) directly into clear, natural Burmese for a live market dashboard and Telegram bot.
+    Every update must reflect the live numbers and news below—never output static or English-only blocks.
+    Do NOT use markdown symbols like ** or __ or *. Use plain text and emojis only.
 
-    BTC Data: {btc}
-    ETH Data: {eth}
-    Latest Headlines: {news}
+    Live BTCUSDT Metrics: {btc}
+    Live ETHUSDT Metrics: {eth}
+    Live Headlines: {news}
 
-    Format your response strictly with these sections:
-    1. TLDR: (1 clear summary sentence in Burmese)
-    2. Key Drivers: (2-3 concise bullet points starting with '●' in Burmese)
-    3. Risk Assessment:
-       ● BTC: Support, Resistance, and bias (Bullish / Bearish / Neutral)
-       ● ETH: Support, Resistance, and bias (Bullish / Bearish / Neutral)
-    Keep it sharp, objective, and easy to read on Telegram. Do not give financial advice.
+    Structure your Burmese output into:
+    📌 ဈေးကွက်သုံးသပ်ချက် (Live AI):
+    (Translate & explain the latest headlines, Fed rate 4.00%-4.25%, and US CPI 3.7% YoY / Core 2.9% YoY impact on BTC & ETH in Burmese)
+
+    ⚖️ ဝယ်အား/ရောင်းအား နှင့် SMA သုံးသပ်ချက်:
+    (Explain BTC and ETH 4H Buy/Sell % and SMA7 vs SMA14 in Burmese)
+
+    🛡️ Support / Resistance:
+    ● BTC: Support & Resistance in Burmese
+    ● ETH: Support & Resistance in Burmese
     """
 
     ai_summary = ask_gemini(prompt)
-    if not ai_summary:
-        btc_bias = "▲ Bullish" if btc["sma_7_4h"] >= btc["sma_14_4h"] else "▼ Bearish"
-        eth_bias = "▲ Bullish" if eth["sma_7_4h"] >= eth["sma_14_4h"] else "▼ Bearish"
-        ai_summary = (
-            "📌 TLDR:\n"
-            f"● BTC (${btc['price']:,.2f}, {btc['change_24h']:+.2f}%) & ETH (${eth['price']:,.2f}, {eth['change_24h']:+.2f}%)\n\n"
-            "📈 Key Drivers:\n"
-            f"● BTC Buy/Sell: {btc['buy_pressure_pct']}% / {btc['sell_pressure_pct']}% (SMA7: ${btc['sma_7_4h']:,.2f} vs SMA14: ${btc['sma_14_4h']:,.2f})\n"
-            f"● ETH Buy/Sell: {eth['buy_pressure_pct']}% / {eth['sell_pressure_pct']}% (SMA7: ${eth['sma_7_4h']:,.2f} vs SMA14: ${eth['sma_14_4h']:,.2f})\n"
-            f"● News: {news[:150]}\n\n"
-            "🛡️ Risk Assessment:\n"
-            f"● BTC: Support ${btc['low_24h']:,.2f} | Resistance ${btc['high_24h']:,.2f} — {btc_bias}\n"
-            f"● ETH: Support ${eth['low_24h']:,.2f} | Resistance ${eth['high_24h']:,.2f} — {eth_bias}"
-        )
-    ai_summary = ai_summary.replace("**", "").replace("__", "")
+    if ai_summary and len(ai_summary.strip()) > 20:
+        ai_summary = ai_summary.replace("**", "").replace("__", "").strip()
+    else:
+        ai_summary = build_dynamic_burmese_fallback(btc, eth, news)
+
     current_market_cache["binance_report"] = ai_summary
 
     btc_arrow = "▲" if btc["change_24h"] >= 0 else "▼"

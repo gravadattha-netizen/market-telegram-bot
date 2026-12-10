@@ -10,7 +10,7 @@ import google.generativeai as genai
 app = Flask('')
 
 # ======= [ CONFIGURATION - TOKENS & KEYS ] =======
-TG_TOKEN = os.getenv("TG_TOKEN", "8876036329:AAHPL6sdZxUJUK0icXwMCS_VwboZPg6sI_w")
+TG_TOKEN = os.getenv("TG_TOKEN", "8646909789:AAEHviwhSkNKyMaw6jTIGz_02jxxE8SafvY")
 GROUP_CHAT_ID = int(os.getenv("GROUP_CHAT_ID", "-1003940722388"))
 CRYPTO_PRIVATE_CHAT_ID = int(os.getenv("CRYPTO_PRIVATE_CHAT_ID", "1553473784"))
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "AQ.Ab8RN6K9vAEQneK0aEiPfGXz90zd7_Zs42vM738t8vLVbA08Jw")
@@ -208,7 +208,7 @@ def ask_gemini(prompt: str) -> str:
         response = model.generate_content(prompt)
         return response.text.strip() if (response and response.text) else ""
     except Exception as e:
-        print(f"Gemini generate error: {e}")
+        print(f"Gemini generate error: {e}", flush=True)
         return ""
 
 def post_to_facebook_page(message: str):
@@ -221,9 +221,9 @@ def post_to_facebook_page(message: str):
             "access_token": FB_PAGE_ACCESS_TOKEN
         }
         res = requests.post(url, data=payload, timeout=15)
-        print("FB Page Post Response:", res.status_code, res.text)
+        print("FB Page Post Response:", res.status_code, res.text, flush=True)
     except Exception as e:
-        print(f"FB Page Post Error: {e}")
+        print(f"FB Page Post Error: {e}", flush=True)
 
 def update_ai_analysis(prices):
     try:
@@ -251,7 +251,7 @@ def update_ai_analysis(prices):
         if text and len(text) > 10:
             return text
     except Exception as e:
-        print(f"Gemini oil error: {e}")
+        print(f"Gemini oil error: {e}", flush=True)
     return "● ကမ္ဘာ့ရေနံဈေးကွက်သည် လက်ရှိအခြေအနေတွင် ပုံမှန်အတိုင်း ဆက်လက်ရွေ့လျားနေပါသည်။\n● နိုင်ငံတကာစွမ်းအင်လိုအပ်ချက်နှင့် ထုတ်လုပ်မှုအခြေအနေများကို စောင့်ကြည့်ရပါမည်။"
 
 def fetch_binance_symbol_intel(symbol: str) -> dict:
@@ -366,7 +366,7 @@ def fetch_yahoo_oil_price(symbol):
         trend = "up" if price >= prev_close else "down"
         return round(float(price), 2), trend
     except Exception as e:
-        print(f"Yahoo Finance error for {symbol}: {e}")
+        print(f"Yahoo Finance error for {symbol}: {e}", flush=True)
         return None, None
 
 def update_dashboard_data():
@@ -467,23 +467,40 @@ def handle_msg(m):
         except Exception:
             pass
 
-def auto_startup_notify():
-    time.sleep(3)
+def polling_worker():
+    print("Polling worker started...", flush=True)
+    try:
+        bot.delete_webhook(drop_pending_updates=True)
+    except Exception as e:
+        print(f"delete_webhook error: {e}", flush=True)
+
     try:
         me = bot.get_me()
-        print(f"Connected to Telegram Bot: @{me.username} (id={me.id})")
+        print(f"Connected to Telegram Bot: @{me.username} (id={me.id})", flush=True)
     except Exception as e:
-        print(f"Telegram get_me error: {e}")
-        return
+        print(f"Telegram get_me error: {e}", flush=True)
 
     if CRYPTO_PRIVATE_CHAT_ID != 0:
         try:
             bot.send_message(CRYPTO_PRIVATE_CHAT_ID, "🟢 Bot Auto-Started! Live BTC & ETH Report ပို့နေပါသည်...")
             report = generate_btc_eth_ai_report()
             bot.send_message(CRYPTO_PRIVATE_CHAT_ID, report)
-            print("Auto startup BTC/ETH report sent.")
+            print("Auto startup BTC/ETH report sent.", flush=True)
         except Exception as e:
-            print(f"Auto startup notify error: {e}")
+            print(f"Auto startup notify error: {e}", flush=True)
+
+    print("Starting Telegram polling...", flush=True)
+    while True:
+        try:
+            bot.polling(none_stop=True, interval=2, timeout=30)
+        except Exception as e:
+            err_str = str(e)
+            if "409" in err_str or "Conflict" in err_str:
+                print("409 Conflict detected — waiting 10s for other getUpdates instance to release...", flush=True)
+                time.sleep(10)
+            else:
+                print(f"Bot polling crash, restarting...: {e}", flush=True)
+                time.sleep(5)
 
 def dashboard_loop():
     while True:
@@ -498,12 +515,12 @@ def telegram_loop():
             msg = generate_telegram_msg()
             try:
                 bot.send_message(GROUP_CHAT_ID, msg)
-                print("Telegram Oil Group update sent.")
+                print("Telegram Oil Group update sent.", flush=True)
             except Exception as e:
-                print(f"Telegram oil broadcast error: {e}")
+                print(f"Telegram oil broadcast error: {e}", flush=True)
             post_to_facebook_page(msg)
         except Exception as e:
-            print(f"Telegram loop error: {e}")
+            print(f"Telegram loop error: {e}", flush=True)
         time.sleep(28800)
 
 def crypto_ai_loop():
@@ -512,36 +529,18 @@ def crypto_ai_loop():
             if CRYPTO_PRIVATE_CHAT_ID != 0:
                 report = generate_btc_eth_ai_report()
                 bot.send_message(CRYPTO_PRIVATE_CHAT_ID, report)
-                print("Private Crypto AI report sent.")
+                print("Private Crypto AI report sent.", flush=True)
         except Exception as e:
-            print(f"Crypto AI loop error: {e}")
+            print(f"Crypto AI loop error: {e}", flush=True)
         time.sleep(14400)
 
-if __name__ == "__main__":
-    threading.Thread(target=lambda: app.run(host='0.0.0.0', port=int(os.environ.get("PORT", 10000))), daemon=True).start()
-    time.sleep(1)
-
-    try:
-        bot.delete_webhook(drop_pending_updates=True)
-    except Exception as e:
-        print(f"delete_webhook error: {e}")
-
-    update_dashboard_data()
-
-    threading.Thread(target=auto_startup_notify, daemon=True).start()
+def start_background_services():
+    threading.Thread(target=polling_worker, daemon=True).start()
     threading.Thread(target=dashboard_loop, daemon=True).start()
     threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=crypto_ai_loop, daemon=True).start()
 
-    print("Starting Telegram polling...")
-    while True:
-        try:
-            bot.polling(none_stop=True, interval=2, timeout=30)
-        except Exception as e:
-            err_str = str(e)
-            if "409" in err_str or "Conflict" in err_str:
-                print("409 Conflict detected — waiting 10s for other getUpdates instance to release...")
-                time.sleep(10)
-            else:
-                print(f"Bot polling crash, restarting...: {e}")
-                time.sleep(5)
+start_background_services()
+
+if __name__ == "__main__":
+    app.run(host='0.0.0.0', port=int(os.environ.get("PORT", 10000)))

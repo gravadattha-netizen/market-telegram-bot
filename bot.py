@@ -3,7 +3,7 @@ import requests
 import threading
 import os
 import xml.etree.ElementTree as ET
-from flask import Flask, render_template_string
+from flask import Flask, render_template_string, jsonify
 import telebot
 import google.generativeai as genai
 
@@ -42,13 +42,18 @@ current_market_cache = {
     "mops_prices": {"MOGAS": MOPS_N1B2_PRICE, "GASOLINE": MOPS_SGB2_PRICE},
     "mops_display": {"MOGAS": f"${MOPS_N1B2_PRICE:,.2f}", "GASOLINE": f"${MOPS_SGB2_PRICE:,.2f}"},
     "mops_signals": {"MOGAS": "BUY ▲", "GASOLINE": "BUY ▲"},
+    "crypto": {
+        "BTC": "$0.00", "BTC_CHG": "0.00%",
+        "ETH": "$0.00", "ETH_CHG": "0.00%"
+    },
     "last_update": "N/A",
-    "wti_gauge": 50,
-    "brent_gauge": 55,
+    "wti_gauge": 65,
+    "brent_gauge": 68,
     "mogas_gauge": 60,
     "diesel_gauge": 65,
-    "ai_news": "● ကမ္ဘာ့ရေနံဈေးကွက်သတင်းများကို AI ဖြင့် သေချာစွာ အနှစ်ချုပ် သုံးသပ်နေပါသည်...",
-    "last_mops_text": "No custom MOPS news forwarded from group yet. Waiting for member updates...",
+    "headlines": [],
+    "ai_news": "● ကမ္ဘာ့ရေနံဈေးကွက်သတင်းများကို စုဆောင်းနေပါသည်...",
+    "last_mops_text": "10-Dec-2026 Singapore MOPS Price Tracked | RON 92 & Diesel 10PPM Active.",
     "admin_intel": ADMIN_MESSAGE
 }
 
@@ -58,104 +63,236 @@ DASHBOARD_HTML = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>⚡ Kyaw Gyi Energy Intelligence Hub</title>
+    <title>⚡ Kyaw Gyi Energy & Crypto Intelligence Hub</title>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
+        :root {
+            --bg-dark: #060913;
+            --card-bg: rgba(15, 23, 42, 0.78);
+            --card-border: rgba(56, 189, 248, 0.18);
+            --accent-cyan: #38bdf8;
+            --accent-gold: #fbbf24;
+            --accent-emerald: #10b981;
+            --accent-rose: #f43f5e;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+        }
         * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Plus Jakarta Sans', sans-serif; }
-        body { background-color: #0b0f19; color: #f1f5f9; padding: 15px; }
-        .container { max-width: 1200px; margin: 0 auto; width: 100%; }
-        header { text-align: center; margin-bottom: 20px; border-bottom: 1px solid #1e293b; padding-bottom: 15px; }
-        h1 { font-size: 1.5rem; color: #38bdf8; font-weight: 800; }
-        .greeting { color: #FFD700; font-size: 1rem; font-weight: bold; display: block; margin-top: 6px; }
-        .sync-time { color: #64748b; font-size: 0.8rem; font-weight: bold; display: block; margin-top: 4px; }
-        .section-title { font-size: 0.95rem; color: #38bdf8; font-weight: bold; text-align: center; margin-bottom: 15px; text-transform: uppercase; }
-        .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; margin-bottom: 15px; }
-        .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 15px; }
-        .card { background: #111726; border-radius: 14px; border: 1px solid #1e293b; padding: 16px; text-align: center; }
-        .card-title { font-size: 0.85rem; color: #94a3b8; font-weight: bold; text-transform: uppercase; margin-bottom: 8px; }
-        .price-val { font-size: 1.4rem; font-weight: 800; color: #ffffff; margin-bottom: 10px; }
-        .badge { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 0.75rem; font-weight: 800; }
-        .badge-buy { background-color: #10b981; color: #ffffff; }
-        .badge-sell { background-color: #ef4444; color: #ffffff; }
-        .gauge-card { background: #111726; border-radius: 14px; padding: 12px; border: 1px solid #1e293b; text-align: center; display: flex; flex-direction: column; align-items: center; }
-        .gauge-header { font-size: 0.75rem; color: #94a3b8; font-weight: bold; margin-bottom: 8px; }
-        .chart-container { width: 100%; height: 110px; display: flex; justify-content: center; align-items: center; }
-        .ta-box { background: #111726; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; margin-bottom: 15px; text-align: center; }
-        .news-card-title { font-size: 0.85rem; color: #94a3b8; font-weight: bold; margin-bottom: 12px; border-bottom: 1px solid #1e293b; padding-bottom: 6px; text-align: left; }
-        .news-box { line-height: 1.7; font-size: 0.9rem; color: #e2e8f0; white-space: pre-line; text-align: left; }
-        footer { text-align: center; color: #ef4444; font-size: 0.8rem; font-weight: bold; padding: 12px; background: #070a12; border-radius: 12px; border: 1px solid rgba(239, 68, 68, 0.2); margin-top: 10px; }
-        @media (max-width: 768px) {
-            .grid-2, .grid-3 { grid-template-columns: 1fr; gap: 12px; }
+        body {
+            background: radial-gradient(circle at 15% 15%, rgba(14, 165, 233, 0.14), transparent 35%),
+                        radial-gradient(circle at 85% 20%, rgba(168, 85, 247, 0.12), transparent 35%),
+                        var(--bg-dark);
+            color: var(--text-main);
+            min-height: 100vh;
+            padding: 20px 14px 40px;
+        }
+        .container { max-width: 1240px; margin: 0 auto; }
+        .hero {
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.9), rgba(30, 41, 59, 0.75));
+            border: 1px solid var(--card-border);
+            border-radius: 20px;
+            padding: 24px 20px;
+            text-align: center;
+            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+            backdrop-filter: blur(14px);
+            margin-bottom: 22px;
+        }
+        .live-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            background: rgba(16, 185, 129, 0.14);
+            border: 1px solid rgba(16, 185, 129, 0.4);
+            color: #34d399;
+            padding: 5px 14px;
+            border-radius: 999px;
+            font-size: 0.75rem;
+            font-weight: 800;
+            letter-spacing: 0.6px;
+            margin-bottom: 10px;
+        }
+        .dot {
+            width: 8px; height: 8px; border-radius: 50%;
+            background: #10b981;
+            box-shadow: 0 0 10px #10b981;
+            animation: pulse 1.6s infinite;
+        }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+        h1 {
+            font-size: 1.7rem;
+            font-weight: 800;
+            background: linear-gradient(90deg, #38bdf8, #a78bfa, #fbbf24);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .greeting { color: var(--accent-gold); font-size: 0.98rem; font-weight: 700; margin-top: 6px; display: block; }
+        .sync-row {
+            margin-top: 10px;
+            display: inline-flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            justify-content: center;
+            font-size: 0.8rem;
+            color: var(--text-muted);
+        }
+        .refresh-btn {
+            background: rgba(56, 189, 248, 0.15);
+            color: var(--accent-cyan);
+            border: 1px solid rgba(56, 189, 248, 0.4);
+            padding: 4px 12px;
+            border-radius: 8px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+        .refresh-btn:hover { background: rgba(56, 189, 248, 0.28); }
+        .section-heading {
+            font-size: 0.9rem;
+            font-weight: 800;
+            color: var(--accent-cyan);
+            letter-spacing: 0.8px;
+            text-transform: uppercase;
+            margin: 22px 0 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+        .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+        .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+        .glass-card {
+            background: var(--card-bg);
+            border: 1px solid var(--card-border);
+            border-radius: 16px;
+            padding: 18px;
+            backdrop-filter: blur(12px);
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.28);
+            transition: transform 0.2s ease, border-color 0.2s ease;
+        }
+        .glass-card:hover { transform: translateY(-2px); border-color: rgba(56, 189, 248, 0.42); }
+        .metric-label { font-size: 0.78rem; color: var(--text-muted); font-weight: 700; text-transform: uppercase; margin-bottom: 8px; }
+        .metric-value { font-size: 1.55rem; font-weight: 800; color: #fff; margin-bottom: 10px; }
+        .badge {
+            display: inline-block; padding: 4px 12px; border-radius: 999px;
+            font-size: 0.72rem; font-weight: 800;
+        }
+        .badge-up { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
+        .badge-down { background: rgba(244, 63, 94, 0.18); color: #fb7185; border: 1px solid rgba(244, 63, 94, 0.4); }
+        .gauge-box { text-align: center; padding: 14px; }
+        .gauge-title { font-size: 0.82rem; font-weight: 700; color: var(--text-muted); margin-bottom: 4px; }
+        .news-title {
+            font-size: 0.88rem; font-weight: 800; margin-bottom: 12px;
+            padding-bottom: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+        }
+        .news-body { font-size: 0.9rem; line-height: 1.75; color: #e2e8f0; white-space: pre-line; }
+        .headline-item {
+            padding: 9px 12px;
+            border-radius: 10px;
+            background: rgba(2, 6, 23, 0.55);
+            border-left: 3px solid var(--accent-cyan);
+            margin-bottom: 8px;
+            font-size: 0.85rem;
+            color: #cbd5e1;
+        }
+        footer {
+            margin-top: 26px;
+            text-align: center;
+            padding: 14px;
+            border-radius: 14px;
+            background: rgba(244, 63, 94, 0.08);
+            border: 1px solid rgba(244, 63, 94, 0.25);
+            color: #fda4af;
+            font-size: 0.82rem;
+            font-weight: 700;
+        }
+        @media (max-width: 960px) {
+            .grid-4 { grid-template-columns: repeat(2, 1fr); }
+            .grid-3 { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 600px) {
+            .grid-4, .grid-2 { grid-template-columns: 1fr; }
+            h1 { font-size: 1.35rem; }
         }
     </style>
 </head>
 <body>
     <div class="container">
-        <header>
-            <h1>Oil Energy Intelligence Hub Dashboard</h1>
+        <div class="hero">
+            <div class="live-pill"><span class="dot"></span> LIVE INTELLIGENCE STREAM</div>
+            <h1>Kyaw Gyi Energy & Crypto Hub</h1>
             <span class="greeting">(မင်္ဂလာရှိသောနေ့လေးဖြစ်ပါစေ)</span>
-            <span class="sync-time">Last Sync: {{ data.last_update }}</span>
-        </header>
+            <div class="sync-row">
+                <span>🕒 Last Sync: <strong id="syncTime">{{ data.last_update }}</strong></span>
+                <button class="refresh-btn" onclick="refreshData()">↻ Refresh Now</button>
+            </div>
+        </div>
 
-        <div class="section-title">📊 Live Market Prices & MOPS Update</div>
+        <div class="section-heading">🛢 Global Crude & Singapore MOPS Prices</div>
+        <div class="grid-4">
+            <div class="glass-card">
+                <div class="metric-label">WTI Crude Oil</div>
+                <div class="metric-value" id="wtiPrice">{{ data.display_prices.WTI }}</div>
+                <span class="badge {{ 'badge-up' if data.trends.WTI == 'up' else 'badge-down' }}">{{ 'BUY ▲' if data.trends.WTI == 'up' else 'SELL ▼' }}</span>
+            </div>
+            <div class="glass-card">
+                <div class="metric-label">Brent Crude Oil</div>
+                <div class="metric-value" id="brentPrice">{{ data.display_prices.BRENT }}</div>
+                <span class="badge {{ 'badge-up' if data.trends.BRENT == 'up' else 'badge-down' }}">{{ 'BUY ▲' if data.trends.BRENT == 'up' else 'SELL ▼' }}</span>
+            </div>
+            <div class="glass-card">
+                <div class="metric-label">MOPS MOGAS (RON 92)</div>
+                <div class="metric-value" style="color:#38bdf8;">{{ data.mops_display.MOGAS }}</div>
+                <span class="badge badge-up">{{ data.mops_signals.MOGAS }}</span>
+            </div>
+            <div class="glass-card">
+                <div class="metric-label">MOPS DIESEL 10PPM</div>
+                <div class="metric-value" style="color:#38bdf8;">{{ data.mops_display.GASOLINE }}</div>
+                <span class="badge badge-up">{{ data.mops_signals.GASOLINE }}</span>
+            </div>
+        </div>
+
+        <div class="section-heading">💎 Live Crypto Pulse (Binance)</div>
         <div class="grid-2">
-            <div class="card">
-                <div class="card-title">WTI Crude</div>
-                <div class="price-val">{{ data.display_prices.WTI }}</div>
-                <div><span class="badge {{ 'badge-buy' if data.trends.WTI == 'up' else 'badge-sell' }}">{{ 'BUY ▲' if data.trends.WTI == 'up' else 'SELL ▼' }}</span></div>
+            <div class="glass-card">
+                <div class="metric-label">Bitcoin (BTC / USDT)</div>
+                <div class="metric-value" id="btcPrice">{{ data.crypto.BTC }}</div>
+                <span class="badge badge-up" id="btcChg">{{ data.crypto.BTC_CHG }}</span>
             </div>
-            <div class="card">
-                <div class="card-title">Brent Oil</div>
-                <div class="price-val">{{ data.display_prices.BRENT }}</div>
-                <div><span class="badge {{ 'badge-buy' if data.trends.BRENT == 'up' else 'badge-sell' }}">{{ 'BUY ▲' if data.trends.BRENT == 'up' else 'SELL ▼' }}</span></div>
-            </div>
-        </div>
-
-        <div class="grid-2">
-            <div class="card">
-                <div class="card-title">MOPS MOGAS</div>
-                <div class="price-val" style="color: #38bdf8;">{{ data.mops_display.MOGAS }}</div>
-                <div><span class="badge {{ 'badge-buy' if 'BUY' in data.mops_signals.MOGAS else 'badge-sell' }}">{{ data.mops_signals.MOGAS }}</span></div>
-            </div>
-            <div class="card">
-                <div class="card-title">MOPS DIESEL 10PPM</div>
-                <div class="price-val" style="color: #38bdf8;">{{ data.mops_display.GASOLINE }}</div>
-                <div><span class="badge {{ 'badge-buy' if 'BUY' in data.mops_signals.GASOLINE else 'badge-sell' }}">{{ data.mops_signals.GASOLINE }}</span></div>
+            <div class="glass-card">
+                <div class="metric-label">Ethereum (ETH / USDT)</div>
+                <div class="metric-value" id="ethPrice">{{ data.crypto.ETH }}</div>
+                <span class="badge badge-up" id="ethChg">{{ data.crypto.ETH_CHG }}</span>
             </div>
         </div>
 
-        <div class="section-title" style="margin-top: 20px;">📈 Market Sentiment Gauges</div>
-        <div class="grid-2">
-            <div class="gauge-card"><div class="gauge-header">🛢 WTI Crude</div><div class="chart-container"><div id="wtiGauge"></div></div></div>
-            <div class="gauge-card"><div class="gauge-header">🔥 Brent Oil</div><div class="chart-container"><div id="brentGauge"></div></div></div>
-        </div>
-        <div class="grid-2">
-            <div class="gauge-card"><div class="gauge-header">⛽ MOPS MOGAS</div><div class="chart-container"><div id="mogasGauge"></div></div></div>
-            <div class="gauge-card"><div class="gauge-header">🚛 MOPS DIESEL</div><div class="chart-container"><div id="dieselGauge"></div></div></div>
+        <div class="section-heading">📈 Market Sentiment Gauges</div>
+        <div class="grid-4">
+            <div class="glass-card gauge-box"><div class="gauge-title">🛢 WTI Sentiment</div><div id="wtiGauge"></div></div>
+            <div class="glass-card gauge-box"><div class="gauge-title">🔥 Brent Sentiment</div><div id="brentGauge"></div></div>
+            <div class="glass-card gauge-box"><div class="gauge-title">⛽ MOGAS Outlook</div><div id="mogasGauge"></div></div>
+            <div class="glass-card gauge-box"><div class="gauge-title">🚛 DIESEL Outlook</div><div id="dieselGauge"></div></div>
         </div>
 
-        <div class="ta-box">
-            <div class="news-card-title" style="color: #fbbf24; text-align: center; border-bottom: none; margin-bottom: 8px;">📐 TECHNICAL ANALYSIS & INDICATORS SUMMARY</div>
-            <div style="display: flex; justify-content: space-around; flex-wrap: wrap; gap: 10px; margin-top: 10px;">
-                <div><strong>MOGAS Signal:</strong> <span style="color: #38bdf8;">{{ data.mops_signals.MOGAS }}</span></div>
-                <div><strong>DIESEL Signal:</strong> <span style="color: #38bdf8;">{{ data.mops_signals.GASOLINE }}</span></div>
-                <div><strong>Summary Trend:</strong> <span style="color: #10b981;">Active Market Tracking</span></div>
+        <div class="section-heading">📰 Market Briefings & Latest Headlines</div>
+        <div class="grid-3">
+            <div class="glass-card" style="border-color: rgba(251, 191, 36, 0.35);">
+                <div class="news-title" style="color:#fbbf24;">✍️ ADMIN INTEL & OUTLOOK</div>
+                <div class="news-body" style="color:#fde68a;">{{ data.admin_intel }}</div>
             </div>
-        </div>
-
-        <div class="grid-3" style="margin-top: 15px;">
-            <div class="card" style="border: 1px solid rgba(255, 215, 0, 0.4); text-align: left;">
-                <div class="news-card-title" style="color: #FFD700; border-bottom-color: rgba(255, 215, 0, 0.2);">✍️ ADMIN INTEL & OUTLOOK</div>
-                <div class="news-box" style="color: #ffeaa7;">{{ data.admin_intel }}</div>
+            <div class="glass-card">
+                <div class="news-title" style="color:#38bdf8;">📊 MARKET BRIEFING & ANALYSIS</div>
+                <div class="news-body" id="aiNews">{{ data.ai_news }}</div>
             </div>
-            <div class="card" style="text-align: left;">
-                <div class="news-card-title" style="color: #60a5fa; border-bottom-color: #2e3d56;">🤖 OIL MARKET AI ANALYSIS</div>
-                <div class="news-box">{{ data.ai_news }}</div>
-            </div>
-            <div class="card" style="text-align: left;">
-                <div class="news-card-title" style="color: #34d399; border-bottom-color: #2e3d56;">📢 MEMBER DAILY MOPS TRACKER</div>
-                <div class="news-box" style="background: #090f1d; padding: 12px; border-radius: 10px; font-size: 0.85rem;">{{ data.last_mops_text }}</div>
+            <div class="glass-card">
+                <div class="news-title" style="color:#34d399;">📢 MOPS & LIVE HEADLINES</div>
+                <div class="news-body" style="margin-bottom:10px; font-size:0.84rem; color:#a7f3d0;">{{ data.last_mops_text }}</div>
+                <div id="headlinesBox">
+                    {% for h in data.headlines %}
+                        <div class="headline-item">{{ h }}</div>
+                    {% endfor %}
+                </div>
             </div>
         </div>
 
@@ -163,32 +300,47 @@ DASHBOARD_HTML = """
     </div>
 
     <script>
-        function getGaugeColor(value) { return value >= 50 ? '#10b981' : '#ef4444'; }
-        function createGaugeOptions(value, labelText) {
-            return {
-                series: [value],
-                chart: { type: 'radialBar', height: 130, sparkline: { enabled: true } },
+        function makeGauge(selector, val) {
+            return new ApexCharts(document.querySelector(selector), {
+                series: [val],
+                chart: { type: 'radialBar', height: 145, sparkline: { enabled: true } },
                 plotOptions: {
                     radialBar: {
                         startAngle: -90, endAngle: 90,
-                        track: { background: '#1e293b', strokeWidth: '75%' },
+                        track: { background: '#1e293b', strokeWidth: '78%' },
                         dataLabels: {
                             name: { show: false },
-                            value: { offsetY: -2, fontSize: '12px', fontWeight: 700, color: '#ffffff',
-                                formatter: function(val) { return val >= 50 ? 'Bullish' : 'Bearish'; }
+                            value: {
+                                offsetY: -4, fontSize: '13px', fontWeight: 800, color: '#ffffff',
+                                formatter: function(v) { return v >= 50 ? 'Bullish' : 'Bearish'; }
                             }
                         }
                     }
                 },
-                fill: { colors: [getGaugeColor(value)] },
-                labels: [labelText],
+                fill: { colors: [val >= 50 ? '#10b981' : '#f43f5e'] },
                 theme: { mode: 'dark' }
-            };
+            });
         }
-        new ApexCharts(document.querySelector("#wtiGauge"), createGaugeOptions({{ data.wti_gauge }}, 'WTI')).render();
-        new ApexCharts(document.querySelector("#brentGauge"), createGaugeOptions({{ data.brent_gauge }}, 'BRENT')).render();
-        new ApexCharts(document.querySelector("#mogasGauge"), createGaugeOptions({{ data.mogas_gauge }}, 'MOGAS')).render();
-        new ApexCharts(document.querySelector("#dieselGauge"), createGaugeOptions({{ data.diesel_gauge }}, 'DIESEL')).render();
+        makeGauge("#wtiGauge", {{ data.wti_gauge }}).render();
+        makeGauge("#brentGauge", {{ data.brent_gauge }}).render();
+        makeGauge("#mogasGauge", {{ data.mogas_gauge }}).render();
+        makeGauge("#dieselGauge", {{ data.diesel_gauge }}).render();
+
+        async function refreshData() {
+            try {
+                const res = await fetch('/api/market');
+                const d = await res.json();
+                document.getElementById('syncTime').innerText = d.last_update;
+                document.getElementById('wtiPrice').innerText = d.display_prices.WTI;
+                document.getElementById('brentPrice').innerText = d.display_prices.BRENT;
+                document.getElementById('btcPrice').innerText = d.crypto.BTC;
+                document.getElementById('btcChg').innerText = d.crypto.BTC_CHG;
+                document.getElementById('ethPrice').innerText = d.crypto.ETH;
+                document.getElementById('ethChg').innerText = d.crypto.ETH_CHG;
+                document.getElementById('aiNews').innerText = d.ai_news;
+            } catch (e) {}
+        }
+        setInterval(refreshData, 60000);
     </script>
 </body>
 </html>
@@ -197,6 +349,10 @@ DASHBOARD_HTML = """
 @app.route('/')
 def home():
     return render_template_string(DASHBOARD_HTML, data=current_market_cache)
+
+@app.route('/api/market')
+def api_market():
+    return jsonify(current_market_cache)
 
 bot = telebot.TeleBot(TG_TOKEN)
 
@@ -225,34 +381,58 @@ def post_to_facebook_page(message: str):
     except Exception as e:
         print(f"FB Page Post Error: {e}", flush=True)
 
-def update_ai_analysis(prices):
-    try:
-        headlines = []
-        rss_url = "https://www.cnbc.com/id/19832390/device/rss/rss.html"
-        res = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
-        root = ET.fromstring(res.content)
-        for item in root.findall('.//item')[:4]:
-            title_el = item.find('title')
-            if title_el is not None and title_el.text:
-                headlines.append(title_el.text.strip())
+def fetch_oil_headlines() -> list:
+    headlines = []
+    feeds = [
+        "https://www.cnbc.com/id/19832390/device/rss/rss.html",
+        "https://feeds.finance.yahoo.com/rss/2.0/headline?s=CL=F,BZ=F&region=US&lang=en-US",
+        "https://www.investing.com/rss/news_301.rss"
+    ]
+    for url in feeds:
+        try:
+            res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
+            root = ET.fromstring(res.content)
+            for item in root.findall('.//item')[:3]:
+                title_el = item.find('title')
+                if title_el is not None and title_el.text:
+                    t = title_el.text.strip()
+                    if t and t not in headlines:
+                        headlines.append(t)
+        except Exception:
+            continue
+    return headlines[:5]
 
-        raw_news = " | ".join(headlines) if headlines else "Oil market metrics are shifting."
-        prompt = (
-            "Analyze the following oil prices and energy market news to provide a brief 3-bullet-point summary in Burmese. "
-            "Keep it short, clear, and highly focused on petroleum/crude oil trends.\n\n"
-            f"Prices: WTI={prices['WTI']}, Brent={prices['BRENT']}\n"
-            f"News: {raw_news}\n\n"
-            "Requirements:\n"
-            "1. Output exactly 3 bullet points starting with '●'.\n"
-            "2. Write completely in clean Burmese language.\n"
-            "3. Do NOT mention gold, cryptocurrency, bitcoin, or currency indexes."
-        )
-        text = ask_gemini(prompt)
-        if text and len(text) > 10:
-            return text
-    except Exception as e:
-        print(f"Gemini oil error: {e}", flush=True)
-    return "● ကမ္ဘာ့ရေနံဈေးကွက်သည် လက်ရှိအခြေအနေတွင် ပုံမှန်အတိုင်း ဆက်လက်ရွေ့လျားနေပါသည်။\n● နိုင်ငံတကာစွမ်းအင်လိုအပ်ချက်နှင့် ထုတ်လုပ်မှုအခြေအနေများကို စောင့်ကြည့်ရပါမည်။"
+def update_ai_analysis(prices):
+    headlines = fetch_oil_headlines()
+    current_market_cache["headlines"] = headlines
+    raw_news = " | ".join(headlines) if headlines else "Crude oil and refined fuel markets are adjusting to supply and demand signals."
+
+    prompt = (
+        "Analyze the following oil prices and energy market news to provide a brief 3-bullet-point summary in Burmese. "
+        "Keep it short, clear, and highly focused on petroleum/crude oil trends.\n\n"
+        f"Prices: WTI={prices['WTI']}, Brent={prices['BRENT']}\n"
+        f"News: {raw_news}\n\n"
+        "Requirements:\n"
+        "1. Output exactly 3 bullet points starting with '●'.\n"
+        "2. Write completely in clean Burmese language.\n"
+        "3. Do NOT mention gold, cryptocurrency, bitcoin, or currency indexes."
+    )
+    text = ask_gemini(prompt)
+    if text and len(text) > 10:
+        return text.replace("**", "").replace("__", "")
+
+    wti_val = prices["WTI"]
+    brent_val = prices["BRENT"]
+    spread = round(brent_val - wti_val, 2)
+    fallback_lines = [
+        f"● လက်ရှိ WTI ရေနံစိမ်းဈေးမှာ ${wti_val:,.2f} နှင့် Brent ဈေးမှာ ${brent_val:,.2f} ဖြစ်ပြီး Spread ${spread:,.2f} ရှိနေပါသည်။",
+        f"● Singapore MOPS MOGAS (${MOPS_N1B2_PRICE:,.2f}) နှင့် DIESEL 10PPM (${MOPS_SGB2_PRICE:,.2f}) ဈေးနှုန်းများကို ဆက်လက်စောင့်ကြည့်နေပါသည်။",
+    ]
+    if headlines:
+        fallback_lines.append(f"● လတ်တလော နိုင်ငံတကာစွမ်းအင်သတင်း - {headlines[0]}")
+    else:
+        fallback_lines.append("● နိုင်ငံတကာစွမ်းအင်လိုအပ်ချက်နှင့် ထုတ်လုပ်မှုအခြေအနေများကို စောင့်ကြည့်ရပါမည်။")
+    return "\n".join(fallback_lines)
 
 def fetch_binance_symbol_intel(symbol: str) -> dict:
     base_url = "https://data-api.binance.vision/api/v3"
@@ -305,6 +485,13 @@ def generate_btc_eth_ai_report() -> str:
     eth = fetch_binance_symbol_intel("ETHUSDT")
     news = fetch_binance_crypto_headlines()
 
+    current_market_cache["crypto"] = {
+        "BTC": f"${btc['price']:,.2f}",
+        "BTC_CHG": f"{btc['change_24h']:+}%",
+        "ETH": f"${eth['price']:,.2f}",
+        "ETH_CHG": f"{eth['change_24h']:+}%"
+    }
+
     prompt = f"""
     You are a Binance-style Spot & Futures Market Intelligence Analyst focusing ONLY on BTC and ETH.
     Based on the live trading metrics and latest news below, write a clean, structured Burmese report.
@@ -325,16 +512,18 @@ def generate_btc_eth_ai_report() -> str:
 
     ai_summary = ask_gemini(prompt)
     if not ai_summary:
+        btc_bias = "Bullish" if btc["sma_7_4h"] >= btc["sma_14_4h"] else "Bearish"
+        eth_bias = "Bullish" if eth["sma_7_4h"] >= eth["sma_14_4h"] else "Bearish"
         ai_summary = (
             "1. 📰 သတင်းနှင့် ဈေးကွက်အနှစ်ချုပ်:\n"
-            f"● BTC နှင့် ETH ဈေးကွက်များသည် 24H ပြောင်းလဲမှု ({btc['change_24h']:+}% / {eth['change_24h']:+}%) ဖြင့် လှုပ်ရှားနေပါသည်။\n"
-            "● လတ်တလော ခရစ်တိုသတင်းများနှင့် ငွေကြေးစီးဆင်းမှုအပေါ် ဈေးကွက်က စောင့်ကြည့်နေပါသည်။\n\n"
+            f"● BTC (${btc['price']:,.2f}, {btc['change_24h']:+}%) နှင့် ETH (${eth['price']:,.2f}, {eth['change_24h']:+}%) ဈေးကွက်များ လှုပ်ရှားနေပါသည်။\n"
+            f"● လတ်တလော သတင်းများ - {news[:140]}\n\n"
             "2. ⚖️ အရောင်း/အဝယ် အခြေအနေ:\n"
             f"● BTC 4H Buy/Sell: {btc['buy_pressure_pct']}% / {btc['sell_pressure_pct']}% (SMA7: ${btc['sma_7_4h']:,.2f} vs SMA14: ${btc['sma_14_4h']:,.2f})\n"
             f"● ETH 4H Buy/Sell: {eth['buy_pressure_pct']}% / {eth['sell_pressure_pct']}% (SMA7: ${eth['sma_7_4h']:,.2f} vs SMA14: ${eth['sma_14_4h']:,.2f})\n\n"
             "3. 🔮 ဈေးအတက်/အကျ ခန့်မှန်းသုံးသပ်ချက်:\n"
-            f"● BTC: Low ${btc['low_24h']:,.2f} ~ High ${btc['high_24h']:,.2f}\n"
-            f"● ETH: Low ${eth['low_24h']:,.2f} ~ High ${eth['high_24h']:,.2f}"
+            f"● BTC: Support ${btc['low_24h']:,.2f} | Resistance ${btc['high_24h']:,.2f} ({btc_bias})\n"
+            f"● ETH: Support ${eth['low_24h']:,.2f} | Resistance ${eth['high_24h']:,.2f} ({eth_bias})"
         )
     ai_summary = ai_summary.replace("**", "").replace("__", "")
 
@@ -419,19 +608,24 @@ def generate_telegram_msg():
         f"• **MOPS MOGAS:** {mops_d['MOGAS']} ({mops_s['MOGAS']})\n"
         f"• **MOPS DIESEL 10PPM:** {mops_d['GASOLINE']} ({mops_s['GASOLINE']})\n\n"
         f"✍️ **Admin Intel & Outlook:**\n{current_market_cache['admin_intel']}\n\n"
-        f"🤖 **AI Analysis:**\n{current_market_cache['ai_news']}\n\n"
+        f"📰 **Market Analysis & News:**\n{current_market_cache['ai_news']}\n\n"
         f"🕒 Sync: {current_market_cache['last_update']}\n\n"
         "⚠️ **အရောင်းအဝယ်မပြုလုပ်ပါ သတင်းအချက်အလက်တင်ပြခြင်းပါ**"
     )
 
-@bot.message_handler(commands=['start', 'btc', 'eth', 'crypto', 'ping'])
+@bot.message_handler(commands=['start', 'btc', 'eth', 'crypto', 'oil', 'mops', 'ping'])
 def handle_commands(m):
     txt = (m.text or "").strip().lower()
     if txt.startswith("/ping"):
         bot.reply_to(m, f"✅ Bot Active! Chat ID: {m.chat.id}")
         return
     if txt.startswith("/start"):
-        bot.reply_to(m, "✅ Crypto & Market Bot Active! /eth သို့မဟုတ် /btc ရိုက်ပို့ပြီး သုံးသပ်ချက် ကြည့်နိုင်ပါတယ်။")
+        bot.reply_to(m, "✅ Bot Active! /eth, /btc, သို့မဟုတ် /oil ရိုက်ပို့ပြီး ကြည့်နိုင်ပါတယ်။")
+        return
+    if txt.startswith("/oil") or txt.startswith("/mops"):
+        update_dashboard_data()
+        current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
+        bot.send_message(m.chat.id, generate_telegram_msg())
         return
     if CRYPTO_PRIVATE_CHAT_ID != 0 and m.chat.id != CRYPTO_PRIVATE_CHAT_ID:
         bot.reply_to(m, "🔒 ဒီ Crypto Report က Private Chat သီးသန့် ဖြစ်ပါတယ်။")
@@ -461,8 +655,10 @@ def handle_msg(m):
 
     if any(kw in txt for kw in ["mops", "singapore", "ဆီဈေး"]):
         current_market_cache["last_mops_text"] = m.text
-    if "ဈေးနှုန်း" in m.text or "ဈေး" in m.text:
+    if "ဈေးနှုန်း" in m.text or "ဈေး" in m.text or "ဆီ" in m.text:
         try:
+            update_dashboard_data()
+            current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
             bot.reply_to(m, generate_telegram_msg())
         except Exception:
             pass

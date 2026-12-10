@@ -229,7 +229,7 @@ def update_ai_analysis(prices):
     try:
         headlines = []
         rss_url = "https://www.cnbc.com/id/19832390/device/rss/rss.html"
-        res = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+        res = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
         root = ET.fromstring(res.content)
         for item in root.findall('.//item')[:4]:
             title_el = item.find('title')
@@ -256,8 +256,8 @@ def update_ai_analysis(prices):
 
 def fetch_binance_symbol_intel(symbol: str) -> dict:
     base_url = "https://data-api.binance.vision/api/v3"
-    t_res = requests.get(f"{base_url}/ticker/24hr", params={"symbol": symbol}, timeout=10).json()
-    k_res = requests.get(f"{base_url}/klines", params={"symbol": symbol, "interval": "4h", "limit": 14}, timeout=10).json()
+    t_res = requests.get(f"{base_url}/ticker/24hr", params={"symbol": symbol}, timeout=8).json()
+    k_res = requests.get(f"{base_url}/klines", params={"symbol": symbol, "interval": "4h", "limit": 14}, timeout=8).json()
 
     closes = [float(c[4]) for c in k_res]
     latest = k_res[-1]
@@ -290,7 +290,7 @@ def fetch_binance_crypto_headlines() -> str:
     ]
     for feed_url in feeds:
         try:
-            res = requests.get(feed_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+            res = requests.get(feed_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
             root = ET.fromstring(res.content)
             for item in root.findall('.//item')[:3]:
                 title_el = item.find('title')
@@ -359,7 +359,7 @@ def fetch_yahoo_oil_price(symbol):
     try:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1m&range=1d"
         headers = {'User-Agent': 'Mozilla/5.0'}
-        response = requests.get(url, headers=headers, timeout=7).json()
+        response = requests.get(url, headers=headers, timeout=6).json()
         meta = response['chart']['result'][0]['meta']
         price = meta['regularMarketPrice']
         prev_close = meta['previousClose']
@@ -467,6 +467,24 @@ def handle_msg(m):
         except Exception:
             pass
 
+def auto_startup_notify():
+    time.sleep(3)
+    try:
+        me = bot.get_me()
+        print(f"Connected to Telegram Bot: @{me.username} (id={me.id})")
+    except Exception as e:
+        print(f"Telegram get_me error: {e}")
+        return
+
+    if CRYPTO_PRIVATE_CHAT_ID != 0:
+        try:
+            bot.send_message(CRYPTO_PRIVATE_CHAT_ID, "🟢 Bot Auto-Started! Live BTC & ETH Report ပို့နေပါသည်...")
+            report = generate_btc_eth_ai_report()
+            bot.send_message(CRYPTO_PRIVATE_CHAT_ID, report)
+            print("Auto startup BTC/ETH report sent.")
+        except Exception as e:
+            print(f"Auto startup notify error: {e}")
+
 def dashboard_loop():
     while True:
         update_dashboard_data()
@@ -474,15 +492,18 @@ def dashboard_loop():
 
 def telegram_loop():
     while True:
-        update_dashboard_data()
-        current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
-        msg = generate_telegram_msg()
         try:
-            bot.send_message(GROUP_CHAT_ID, msg)
-            print("Telegram Oil Group update sent.")
+            update_dashboard_data()
+            current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
+            msg = generate_telegram_msg()
+            try:
+                bot.send_message(GROUP_CHAT_ID, msg)
+                print("Telegram Oil Group update sent.")
+            except Exception as e:
+                print(f"Telegram oil broadcast error: {e}")
+            post_to_facebook_page(msg)
         except Exception as e:
-            print(f"Telegram oil broadcast error: {e}")
-        post_to_facebook_page(msg)
+            print(f"Telegram loop error: {e}")
         time.sleep(28800)
 
 def crypto_ai_loop():
@@ -502,12 +523,12 @@ if __name__ == "__main__":
 
     try:
         bot.delete_webhook(drop_pending_updates=True)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"delete_webhook error: {e}")
 
     update_dashboard_data()
-    current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
 
+    threading.Thread(target=auto_startup_notify, daemon=True).start()
     threading.Thread(target=dashboard_loop, daemon=True).start()
     threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=crypto_ai_loop, daemon=True).start()
@@ -519,8 +540,8 @@ if __name__ == "__main__":
         except Exception as e:
             err_str = str(e)
             if "409" in err_str or "Conflict" in err_str:
-                print("409 Conflict detected — waiting 15s for other getUpdates instance to release...")
-                time.sleep(15)
+                print("409 Conflict detected — waiting 10s for other getUpdates instance to release...")
+                time.sleep(10)
             else:
                 print(f"Bot polling crash, restarting...: {e}")
                 time.sleep(5)

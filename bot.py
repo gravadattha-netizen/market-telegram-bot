@@ -442,6 +442,31 @@ def ask_gemini(prompt: str) -> str:
         print(f"Gemini generate error: {e}", flush=True)
         return ""
 
+def translate_for_admin_output(raw_text: str) -> str:
+    clean_input = raw_text.strip()
+    if not clean_input:
+        return current_market_cache["admin_output"]
+
+    prompt = (
+        "Translate and format the following text into clear, natural Burmese for a live market dashboard ADMIN OUTPUT box. "
+        "Keep numbers, prices, percentages, and key points accurate. Do not use ** or __ or * markdown symbols.\n\n"
+        f"{clean_input}"
+    )
+    ai_out = ask_gemini(prompt)
+    if ai_out and len(ai_out.strip()) > 3:
+        return ai_out.replace("**", "").replace("__", "").strip()
+
+    lines = [ln.strip() for ln in clean_input.splitlines() if ln.strip()]
+    formatted = []
+    for ln in lines:
+        low = ln.lower()
+        if "install binance app" in low or "http://" in low or "https://" in low:
+            continue
+        item = ln.lstrip("-•*0123456789. ").strip()
+        if item:
+            formatted.append(f"● {item}")
+    return "\n".join(formatted) if formatted else clean_input
+
 def post_to_facebook_page(message: str):
     if not FB_PAGE_ACCESS_TOKEN or FB_PAGE_ACCESS_TOKEN == "YOUR_PAGE_ACCESS_TOKEN_HERE":
         return
@@ -591,7 +616,6 @@ def generate_btc_eth_ai_report() -> str:
 
     prompt = f"""
     Translate and analyze the live Binance BTC & ETH market metrics, latest news, and macro context (Fed rate at 4.00%-4.25% and US CPI 3.7% YoY / Core CPI 2.9% YoY) directly into clear, natural Burmese for a live market dashboard and Telegram bot.
-    Every update must reflect the live numbers and news below—never output static or English-only blocks.
     Do NOT use markdown symbols like ** or __ or *. Use plain text and emojis only.
 
     Live BTCUSDT Metrics: {btc}
@@ -683,7 +707,6 @@ def update_dashboard_data():
     current_market_cache["mops_prices"] = mops_prices
     current_market_cache["mops_display"] = mops_display
     current_market_cache["mops_trends"] = mops_trends
-    current_market_cache["admin_output"] = ADMIN_MESSAGE
     current_market_cache["last_update"] = time.strftime("%I:%M %p")
     current_market_cache["wti_gauge"] = 68 if trends["WTI"] == "up" else 38
     current_market_cache["brent_gauge"] = 70 if trends["BRENT"] == "up" else 40
@@ -695,6 +718,27 @@ def handle_start(m):
     try:
         report = generate_btc_eth_ai_report()
         bot.send_message(m.chat.id, report)
+    except Exception as e:
+        bot.reply_to(m, f"⚠️ Error: {e}")
+
+@bot.message_handler(func=lambda m: True)
+def handle_admin_copy_text(m):
+    if not m.text:
+        return
+    txt = m.text.strip()
+    if txt.startswith("/"):
+        return
+    if CRYPTO_PRIVATE_CHAT_ID != 0 and m.chat.id != CRYPTO_PRIVATE_CHAT_ID:
+        return
+    try:
+        mm_admin = translate_for_admin_output(txt)
+        current_market_cache["admin_output"] = mm_admin
+        current_market_cache["last_update"] = time.strftime("%I:%M %p")
+        bot.reply_to(
+            m,
+            "✅ ADMIN OUTPUT နေရာမှာ မြန်မာဘာသာပြန် ထည့်ပေးပြီးပါပြီ။\n\n"
+            f"✍️ ADMIN OUTPUT:\n{mm_admin}"
+        )
     except Exception as e:
         bot.reply_to(m, f"⚠️ Error: {e}")
 

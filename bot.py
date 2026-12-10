@@ -10,7 +10,7 @@ import google.generativeai as genai
 app = Flask('')
 
 # ======= [ CONFIGURATION - TOKENS & KEYS ] =======
-TG_TOKEN = "9247143136:AAERsjmft4xmH1mSLwJA5gXkiTIuoehaQaI"
+TG_TOKEN = "9247143136:AAFOnZ0KAUL0P4OKzjpdH1dc1ODx1P0xsyo"
 GROUP_CHAT_ID = int(os.getenv("GROUP_CHAT_ID", "-1003940722388"))
 CRYPTO_PRIVATE_CHAT_ID = int(os.getenv("CRYPTO_PRIVATE_CHAT_ID", "1553473784"))
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "AQ.Ab8RN6K5cRbvxjQPe6adgTp70A0BXd8KanVSF7dHqnnueOJXifQ")

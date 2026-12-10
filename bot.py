@@ -1,4 +1,5 @@
 import time
+import re
 import requests
 import threading
 import os
@@ -11,7 +12,7 @@ app = Flask('')
 
 # ======= [ CONFIGURATION - TOKENS & KEYS ] =======
 TG_TOKEN = "9247143136:AAFOnZ0KAUL0P4OKzjpdH1dc1ODx1P0xsyo"
-GROUP_CHAT_ID = int(os.getenv("GROUP_CHAT_ID", "-1003940722388"))
+GROUP_CHAT_ID = int(os.getenv("GROUP_CHAT_ID", "0"))
 CRYPTO_PRIVATE_CHAT_ID = int(os.getenv("CRYPTO_PRIVATE_CHAT_ID", "1553473784"))
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "AQ.Ab8RN6K5cRbvxjQPe6adgTp70A0BXd8KanVSF7dHqnnueOJXifQ")
 
@@ -29,318 +30,421 @@ ADMIN_MESSAGE = """● QR စနစ်ဖြင့်တစ်နိုင်င
 ● မန်ဘာများအားလုံး မိမိတို့ ပိုင်ဆိုင်မှုကို သေချာ စီမံခန့်ခွဲကြပါရန်။"""
 
 # =========================================================
-# 💵 [ MANUAL MOPS INPUT ] - MOPS MOGAS (RON 92) နှင့် MOPS 10PPM (DIESEL) ဈေးထည့်ရန်
+# 💵 [ MANUAL MOPS INPUT ] - MOPs Mogas နှင့် MOPs Gasoline ဈေးထည့်ရန်
 # =========================================================
-MOPS_N1B2_PRICE = 95.70
-MOPS_SGB2_PRICE = 128.26
+MOPS_MOGAS_PRICE = 95.70
+MOPS_GASOLINE_PRICE = 128.26
+MOPS_MOGAS_TREND = "up"      # "up" = အစိမ်း (▲), "down" = အနီ (▼)
+MOPS_GASOLINE_TREND = "up"   # "up" = အစိမ်း (▲), "down" = အနီ (▼)
 # =========================================================
 
 current_market_cache = {
     "prices": {"WTI": 71.70, "BRENT": 76.00},
     "display_prices": {"WTI": "$71.70", "BRENT": "$76.00"},
     "trends": {"WTI": "up", "BRENT": "up"},
-    "mops_prices": {"MOGAS": MOPS_N1B2_PRICE, "GASOLINE": MOPS_SGB2_PRICE},
-    "mops_display": {"MOGAS": f"${MOPS_N1B2_PRICE:,.2f}", "GASOLINE": f"${MOPS_SGB2_PRICE:,.2f}"},
-    "mops_signals": {"MOGAS": "BUY ▲", "GASOLINE": "BUY ▲"},
+    "mops_prices": {"MOGAS": MOPS_MOGAS_PRICE, "GASOLINE": MOPS_GASOLINE_PRICE},
+    "mops_display": {
+        "MOGAS": f"${MOPS_MOGAS_PRICE:,.2f}",
+        "GASOLINE": f"${MOPS_GASOLINE_PRICE:,.2f}"
+    },
+    "mops_trends": {
+        "MOGAS": MOPS_MOGAS_TREND,
+        "GASOLINE": MOPS_GASOLINE_TREND
+    },
     "crypto": {
-        "BTC": "$0.00", "BTC_CHG": "0.00%",
-        "ETH": "$0.00", "ETH_CHG": "0.00%"
+        "BTC": "$0.00", "BTC_CHG": "+0.00%", "BTC_TREND": "up",
+        "ETH": "$0.00", "ETH_CHG": "+0.00%", "ETH_TREND": "up"
     },
     "last_update": "N/A",
     "wti_gauge": 65,
     "brent_gauge": 68,
     "mogas_gauge": 60,
-    "diesel_gauge": 65,
+    "gasoline_gauge": 65,
     "headlines": [],
     "ai_news": "● ကမ္ဘာ့ရေနံဈေးကွက်သတင်းများကို စုဆောင်းနေပါသည်...",
-    "last_mops_text": "10-Dec-2026 Singapore MOPS Price Tracked | RON 92 & Diesel 10PPM Active.",
-    "admin_intel": ADMIN_MESSAGE
+    "binance_ai_mm": "● Binance AI Report ဘာသာပြန်နှင့် သုံးသပ်ချက်များကို အလိုအလျောက် စီစဉ်နေပါသည်...",
+    "last_mops_text": "MOPs Mogas & MOPs Gasoline Live Tracking Active.",
+    "admin_output": ADMIN_MESSAGE
 }
 
 DASHBOARD_HTML = """
 <!DOCTYPE html>
-<html lang="en">
+<html lang="my">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>⚡ Kyaw Gyi Energy & Crypto Intelligence Hub</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+    <title>ဖိုင်နရှယ်မားကပ် လိုက်ဖ် | 8K Market Intelligence</title>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-dark: #060913;
-            --card-bg: rgba(15, 23, 42, 0.78);
-            --card-border: rgba(56, 189, 248, 0.18);
-            --accent-cyan: #38bdf8;
-            --accent-gold: #fbbf24;
-            --accent-emerald: #10b981;
-            --accent-rose: #f43f5e;
-            --text-main: #f8fafc;
-            --text-muted: #94a3b8;
+            --bg-8k: #03050a;
+            --surface-8k: #090e1a;
+            --card-8k: rgba(12, 19, 36, 0.92);
+            --border-8k: rgba(99, 179, 237, 0.24);
+            --emerald-8k: #00f59b;
+            --emerald-bg: rgba(0, 245, 155, 0.14);
+            --crimson-8k: #ff3366;
+            --crimson-bg: rgba(255, 51, 102, 0.16);
+            --cyan-8k: #00e5ff;
+            --gold-8k: #ffd166;
+            --violet-8k: #b57bff;
+            --text-8k: #ffffff;
+            --muted-8k: #9fb0cc;
         }
         * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Plus Jakarta Sans', sans-serif; }
         body {
-            background: radial-gradient(circle at 15% 15%, rgba(14, 165, 233, 0.14), transparent 35%),
-                        radial-gradient(circle at 85% 20%, rgba(168, 85, 247, 0.12), transparent 35%),
-                        var(--bg-dark);
-            color: var(--text-main);
+            background:
+                radial-gradient(circle at 12% 10%, rgba(0, 229, 255, 0.14), transparent 34%),
+                radial-gradient(circle at 88% 12%, rgba(181, 123, 255, 0.14), transparent 34%),
+                radial-gradient(circle at 50% 90%, rgba(0, 245, 155, 0.08), transparent 40%),
+                var(--bg-8k);
+            color: var(--text-8k);
             min-height: 100vh;
-            padding: 20px 14px 40px;
+            padding: 18px 12px 44px;
+            -webkit-font-smoothing: antialiased;
         }
-        .container { max-width: 1240px; margin: 0 auto; }
-        .hero {
-            background: linear-gradient(135deg, rgba(15, 23, 42, 0.9), rgba(30, 41, 59, 0.75));
-            border: 1px solid var(--card-border);
-            border-radius: 20px;
-            padding: 24px 20px;
+        .wrap { max-width: 1320px; margin: 0 auto; width: 100%; }
+
+        /* 8K Header Banner */
+        .banner-8k {
+            background: linear-gradient(145deg, rgba(13, 22, 43, 0.96), rgba(7, 11, 22, 0.98));
+            border: 1px solid rgba(0, 229, 255, 0.35);
+            border-radius: 22px;
+            padding: 24px 18px;
             text-align: center;
-            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
-            backdrop-filter: blur(14px);
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08);
             margin-bottom: 22px;
         }
-        .live-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            background: rgba(16, 185, 129, 0.14);
-            border: 1px solid rgba(16, 185, 129, 0.4);
-            color: #34d399;
-            padding: 5px 14px;
-            border-radius: 999px;
-            font-size: 0.75rem;
-            font-weight: 800;
-            letter-spacing: 0.6px;
+        .live-tag {
+            display: inline-flex; align-items: center; gap: 8px;
+            padding: 6px 15px; border-radius: 999px;
+            background: var(--emerald-bg); border: 1px solid rgba(0, 245, 155, 0.45);
+            color: var(--emerald-8k); font-size: 0.74rem; font-weight: 800; letter-spacing: 0.8px;
             margin-bottom: 10px;
         }
-        .dot {
+        .live-dot {
             width: 8px; height: 8px; border-radius: 50%;
-            background: #10b981;
-            box-shadow: 0 0 10px #10b981;
-            animation: pulse 1.6s infinite;
+            background: var(--emerald-8k); box-shadow: 0 0 12px var(--emerald-8k);
+            animation: blink8k 1.4s infinite;
         }
-        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-        h1 {
-            font-size: 1.7rem;
-            font-weight: 800;
-            background: linear-gradient(90deg, #38bdf8, #a78bfa, #fbbf24);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
+        @keyframes blink8k { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+        .main-title {
+            font-size: 1.85rem; font-weight: 800; letter-spacing: 0.3px;
+            background: linear-gradient(90deg, #ffffff 0%, #00e5ff 48%, #ffd166 100%);
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
         }
-        .greeting { color: var(--accent-gold); font-size: 0.98rem; font-weight: 700; margin-top: 6px; display: block; }
-        .sync-row {
-            margin-top: 10px;
-            display: inline-flex;
-            align-items: center;
-            gap: 12px;
-            flex-wrap: wrap;
-            justify-content: center;
-            font-size: 0.8rem;
-            color: var(--text-muted);
+        .sub-greet { display: block; margin-top: 6px; color: var(--gold-8k); font-weight: 700; font-size: 0.96rem; }
+        .meta-bar {
+            margin-top: 12px; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px;
+            font-size: 0.8rem; color: var(--muted-8k);
         }
-        .refresh-btn {
-            background: rgba(56, 189, 248, 0.15);
-            color: var(--accent-cyan);
-            border: 1px solid rgba(56, 189, 248, 0.4);
-            padding: 4px 12px;
-            border-radius: 8px;
-            font-weight: 700;
-            cursor: pointer;
-            transition: 0.2s;
+        .btn-sync {
+            background: rgba(0, 229, 255, 0.14); color: var(--cyan-8k);
+            border: 1px solid rgba(0, 229, 255, 0.45); border-radius: 9px;
+            padding: 5px 13px; font-weight: 800; font-size: 0.78rem; cursor: pointer;
         }
-        .refresh-btn:hover { background: rgba(56, 189, 248, 0.28); }
-        .section-heading {
-            font-size: 0.9rem;
-            font-weight: 800;
-            color: var(--accent-cyan);
-            letter-spacing: 0.8px;
-            text-transform: uppercase;
+        .btn-sync:hover { background: rgba(0, 229, 255, 0.25); }
+
+        .sec-title {
             margin: 22px 0 12px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
+            font-size: 0.88rem; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase;
+            color: var(--cyan-8k); display: flex; align-items: center; gap: 8px;
         }
+
+        /* Grids - Mobile First */
+        .grid-6 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
         .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
         .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
-        .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-        .glass-card {
-            background: var(--card-bg);
-            border: 1px solid var(--card-border);
-            border-radius: 16px;
+
+        .card-8k {
+            background: var(--card-8k);
+            border: 1px solid var(--border-8k);
+            border-radius: 18px;
             padding: 18px;
-            backdrop-filter: blur(12px);
-            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.28);
+            box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
             transition: transform 0.2s ease, border-color 0.2s ease;
         }
-        .glass-card:hover { transform: translateY(-2px); border-color: rgba(56, 189, 248, 0.42); }
-        .metric-label { font-size: 0.78rem; color: var(--text-muted); font-weight: 700; text-transform: uppercase; margin-bottom: 8px; }
-        .metric-value { font-size: 1.55rem; font-weight: 800; color: #fff; margin-bottom: 10px; }
-        .badge {
-            display: inline-block; padding: 4px 12px; border-radius: 999px;
-            font-size: 0.72rem; font-weight: 800;
+        .card-8k:hover { transform: translateY(-2px); border-color: rgba(0, 229, 255, 0.55); }
+
+        /* Color-coded asset cards */
+        .asset-wti { border-top: 3px solid #00e5ff; }
+        .asset-brent { border-top: 3px solid #38bdf8; }
+        .asset-mogas { border-top: 3px solid #ffd166; }
+        .asset-gasoline { border-top: 3px solid #ff9f1c; }
+        .asset-btc { border-top: 3px solid #f7931a; }
+        .asset-eth { border-top: 3px solid #b57bff; }
+
+        .asset-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+        .asset-name { font-size: 0.84rem; font-weight: 800; color: var(--muted-8k); text-transform: uppercase; }
+        .asset-tag { font-size: 0.68rem; font-weight: 800; padding: 3px 8px; border-radius: 6px; background: rgba(255,255,255,0.06); color: #cbd5e1; }
+
+        .price-8k { font-size: 1.55rem; font-weight: 800; margin-bottom: 12px; letter-spacing: -0.3px; }
+        .price-up { color: var(--emerald-8k); text-shadow: 0 0 18px rgba(0, 245, 155, 0.22); }
+        .price-down { color: var(--crimson-8k); text-shadow: 0 0 18px rgba(255, 51, 102, 0.25); }
+
+        .sign-pill {
+            display: inline-flex; align-items: center; gap: 6px;
+            padding: 5px 12px; border-radius: 999px;
+            font-size: 0.74rem; font-weight: 800;
         }
-        .badge-up { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
-        .badge-down { background: rgba(244, 63, 94, 0.18); color: #fb7185; border: 1px solid rgba(244, 63, 94, 0.4); }
-        .gauge-box { text-align: center; padding: 14px; }
-        .gauge-title { font-size: 0.82rem; font-weight: 700; color: var(--text-muted); margin-bottom: 4px; }
-        .news-title {
-            font-size: 0.88rem; font-weight: 800; margin-bottom: 12px;
-            padding-bottom: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+        .sign-up { background: var(--emerald-bg); color: var(--emerald-8k); border: 1px solid rgba(0, 245, 155, 0.45); }
+        .sign-down { background: var(--crimson-bg); color: var(--crimson-8k); border: 1px solid rgba(255, 51, 102, 0.45); }
+
+        /* Dedicated Binance AI Translation & Admin Output Cards */
+        .panel-head {
+            font-size: 0.92rem; font-weight: 800; margin-bottom: 12px;
+            padding-bottom: 9px; border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
         }
-        .news-body { font-size: 0.9rem; line-height: 1.75; color: #e2e8f0; white-space: pre-line; }
-        .headline-item {
-            padding: 9px 12px;
-            border-radius: 10px;
-            background: rgba(2, 6, 23, 0.55);
-            border-left: 3px solid var(--accent-cyan);
-            margin-bottom: 8px;
-            font-size: 0.85rem;
-            color: #cbd5e1;
+        .panel-text {
+            font-size: 0.9rem; line-height: 1.8; color: #f1f5f9;
+            white-space: pre-line; word-break: break-word;
         }
-        footer {
-            margin-top: 26px;
-            text-align: center;
-            padding: 14px;
-            border-radius: 14px;
-            background: rgba(244, 63, 94, 0.08);
-            border: 1px solid rgba(244, 63, 94, 0.25);
-            color: #fda4af;
-            font-size: 0.82rem;
-            font-weight: 700;
+        .admin-box-8k {
+            border: 1px solid rgba(255, 209, 102, 0.45);
+            background: linear-gradient(160deg, rgba(36, 28, 10, 0.55), rgba(12, 19, 36, 0.94));
         }
-        @media (max-width: 960px) {
+        .binance-box-8k {
+            border: 1px solid rgba(181, 123, 255, 0.45);
+            background: linear-gradient(160deg, rgba(25, 15, 45, 0.58), rgba(12, 19, 36, 0.94));
+        }
+        .gauge-8k { text-align: center; padding: 14px; }
+        .gauge-lbl { font-size: 0.8rem; font-weight: 700; color: var(--muted-8k); margin-bottom: 4px; }
+
+        .foot-8k {
+            margin-top: 26px; text-align: center; padding: 14px;
+            border-radius: 14px; background: var(--crimson-bg);
+            border: 1px solid rgba(255, 51, 102, 0.35); color: #ff9eb5;
+            font-size: 0.82rem; font-weight: 800;
+        }
+
+        @media (max-width: 1024px) {
+            .grid-6 { grid-template-columns: repeat(2, 1fr); }
             .grid-4 { grid-template-columns: repeat(2, 1fr); }
-            .grid-3 { grid-template-columns: 1fr; }
+            .grid-2 { grid-template-columns: 1fr; }
         }
-        @media (max-width: 600px) {
-            .grid-4, .grid-2 { grid-template-columns: 1fr; }
-            h1 { font-size: 1.35rem; }
+        @media (max-width: 560px) {
+            body { padding: 12px 10px 36px; }
+            .main-title { font-size: 1.38rem; }
+            .grid-6, .grid-4, .grid-2 { grid-template-columns: 1fr; gap: 11px; }
+            .price-8k { font-size: 1.42rem; }
+            .card-8k { padding: 15px; border-radius: 15px; }
         }
     </style>
 </head>
 <body>
-    <div class="container">
-        <div class="hero">
-            <div class="live-pill"><span class="dot"></span> LIVE INTELLIGENCE STREAM</div>
-            <h1>Kyaw Gyi Energy & Crypto Hub</h1>
-            <span class="greeting">(မင်္ဂလာရှိသောနေ့လေးဖြစ်ပါစေ)</span>
-            <div class="sync-row">
+    <div class="wrap">
+        <div class="banner-8k">
+            <div class="live-tag"><span class="live-dot"></span> 8K LIVE FEED</div>
+            <h1 class="main-title">ဖိုင်နရှယ်မားကပ် လိုက်ဖ်</h1>
+            <span class="sub-greet">(မင်္ဂလာရှိသောနေ့လေးဖြစ်ပါစေ)</span>
+            <div class="meta-bar">
                 <span>🕒 Last Sync: <strong id="syncTime">{{ data.last_update }}</strong></span>
-                <button class="refresh-btn" onclick="refreshData()">↻ Refresh Now</button>
+                <button class="btn-sync" onclick="syncAll()">↻ Update Now</button>
             </div>
         </div>
 
-        <div class="section-heading">🛢 Global Crude & Singapore MOPS Prices</div>
-        <div class="grid-4">
-            <div class="glass-card">
-                <div class="metric-label">WTI Crude Oil</div>
-                <div class="metric-value" id="wtiPrice">{{ data.display_prices.WTI }}</div>
-                <span class="badge {{ 'badge-up' if data.trends.WTI == 'up' else 'badge-down' }}">{{ 'BUY ▲' if data.trends.WTI == 'up' else 'SELL ▼' }}</span>
-            </div>
-            <div class="glass-card">
-                <div class="metric-label">Brent Crude Oil</div>
-                <div class="metric-value" id="brentPrice">{{ data.display_prices.BRENT }}</div>
-                <span class="badge {{ 'badge-up' if data.trends.BRENT == 'up' else 'badge-down' }}">{{ 'BUY ▲' if data.trends.BRENT == 'up' else 'SELL ▼' }}</span>
-            </div>
-            <div class="glass-card">
-                <div class="metric-label">MOPS MOGAS (RON 92)</div>
-                <div class="metric-value" style="color:#38bdf8;">{{ data.mops_display.MOGAS }}</div>
-                <span class="badge badge-up">{{ data.mops_signals.MOGAS }}</span>
-            </div>
-            <div class="glass-card">
-                <div class="metric-label">MOPS DIESEL 10PPM</div>
-                <div class="metric-value" style="color:#38bdf8;">{{ data.mops_display.GASOLINE }}</div>
-                <span class="badge badge-up">{{ data.mops_signals.GASOLINE }}</span>
-            </div>
-        </div>
-
-        <div class="section-heading">💎 Live Crypto Pulse (Binance)</div>
-        <div class="grid-2">
-            <div class="glass-card">
-                <div class="metric-label">Bitcoin (BTC / USDT)</div>
-                <div class="metric-value" id="btcPrice">{{ data.crypto.BTC }}</div>
-                <span class="badge badge-up" id="btcChg">{{ data.crypto.BTC_CHG }}</span>
-            </div>
-            <div class="glass-card">
-                <div class="metric-label">Ethereum (ETH / USDT)</div>
-                <div class="metric-value" id="ethPrice">{{ data.crypto.ETH }}</div>
-                <span class="badge badge-up" id="ethChg">{{ data.crypto.ETH_CHG }}</span>
-            </div>
-        </div>
-
-        <div class="section-heading">📈 Market Sentiment Gauges</div>
-        <div class="grid-4">
-            <div class="glass-card gauge-box"><div class="gauge-title">🛢 WTI Sentiment</div><div id="wtiGauge"></div></div>
-            <div class="glass-card gauge-box"><div class="gauge-title">🔥 Brent Sentiment</div><div id="brentGauge"></div></div>
-            <div class="glass-card gauge-box"><div class="gauge-title">⛽ MOGAS Outlook</div><div id="mogasGauge"></div></div>
-            <div class="glass-card gauge-box"><div class="gauge-title">🚛 DIESEL Outlook</div><div id="dieselGauge"></div></div>
-        </div>
-
-        <div class="section-heading">📰 Market Briefings & Latest Headlines</div>
-        <div class="grid-3">
-            <div class="glass-card" style="border-color: rgba(251, 191, 36, 0.35);">
-                <div class="news-title" style="color:#fbbf24;">✍️ ADMIN INTEL & OUTLOOK</div>
-                <div class="news-body" style="color:#fde68a;">{{ data.admin_intel }}</div>
-            </div>
-            <div class="glass-card">
-                <div class="news-title" style="color:#38bdf8;">📊 MARKET BRIEFING & ANALYSIS</div>
-                <div class="news-body" id="aiNews">{{ data.ai_news }}</div>
-            </div>
-            <div class="glass-card">
-                <div class="news-title" style="color:#34d399;">📢 MOPS & LIVE HEADLINES</div>
-                <div class="news-body" style="margin-bottom:10px; font-size:0.84rem; color:#a7f3d0;">{{ data.last_mops_text }}</div>
-                <div id="headlinesBox">
-                    {% for h in data.headlines %}
-                        <div class="headline-item">{{ h }}</div>
-                    {% endfor %}
+        <!-- 6 Core Assets: WTI, Brent, MOPs Mogas, MOPs Gasoline, BTC, ETH -->
+        <div class="sec-title">💹 WTI • Brent • MOPs Mogas • MOPs Gasoline • BTC • ETH</div>
+        <div class="grid-6">
+            <!-- 1. WTI -->
+            <div class="card-8k asset-wti">
+                <div class="asset-top">
+                    <span class="asset-name">WTI</span>
+                    <span class="asset-tag">CRUDE OIL</span>
                 </div>
+                <div class="price-8k {{ 'price-up' if data.trends.WTI == 'up' else 'price-down' }}" id="wtiVal">{{ data.display_prices.WTI }}</div>
+                <span class="sign-pill {{ 'sign-up' if data.trends.WTI == 'up' else 'sign-down' }}" id="wtiSign">
+                    {{ '▲ တက် (BUY)' if data.trends.WTI == 'up' else '▼ ကျ (SELL)' }}
+                </span>
+            </div>
+
+            <!-- 2. Brent -->
+            <div class="card-8k asset-brent">
+                <div class="asset-top">
+                    <span class="asset-name">Brent</span>
+                    <span class="asset-tag">CRUDE OIL</span>
+                </div>
+                <div class="price-8k {{ 'price-up' if data.trends.BRENT == 'up' else 'price-down' }}" id="brentVal">{{ data.display_prices.BRENT }}</div>
+                <span class="sign-pill {{ 'sign-up' if data.trends.BRENT == 'up' else 'sign-down' }}" id="brentSign">
+                    {{ '▲ တက် (BUY)' if data.trends.BRENT == 'up' else '▼ ကျ (SELL)' }}
+                </span>
+            </div>
+
+            <!-- 3. MOPs Mogas -->
+            <div class="card-8k asset-mogas">
+                <div class="asset-top">
+                    <span class="asset-name">MOPs Mogas</span>
+                    <span class="asset-tag">RON 92</span>
+                </div>
+                <div class="price-8k {{ 'price-up' if data.mops_trends.MOGAS == 'up' else 'price-down' }}" id="mogasVal">{{ data.mops_display.MOGAS }}</div>
+                <span class="sign-pill {{ 'sign-up' if data.mops_trends.MOGAS == 'up' else 'sign-down' }}" id="mogasSign">
+                    {{ '▲ တက်' if data.mops_trends.MOGAS == 'up' else '▼ ကျ' }}
+                </span>
+            </div>
+
+            <!-- 4. MOPs Gasoline -->
+            <div class="card-8k asset-gasoline">
+                <div class="asset-top">
+                    <span class="asset-name">MOPs Gasoline</span>
+                    <span class="asset-tag">FUEL / 10PPM</span>
+                </div>
+                <div class="price-8k {{ 'price-up' if data.mops_trends.GASOLINE == 'up' else 'price-down' }}" id="gasolineVal">{{ data.mops_display.GASOLINE }}</div>
+                <span class="sign-pill {{ 'sign-up' if data.mops_trends.GASOLINE == 'up' else 'sign-down' }}" id="gasolineSign">
+                    {{ '▲ တက်' if data.mops_trends.GASOLINE == 'up' else '▼ ကျ' }}
+                </span>
+            </div>
+
+            <!-- 5. BTC -->
+            <div class="card-8k asset-btc">
+                <div class="asset-top">
+                    <span class="asset-name">BTC</span>
+                    <span class="asset-tag">BITCOIN / USDT</span>
+                </div>
+                <div class="price-8k {{ 'price-up' if data.crypto.BTC_TREND == 'up' else 'price-down' }}" id="btcVal">{{ data.crypto.BTC }}</div>
+                <span class="sign-pill {{ 'sign-up' if data.crypto.BTC_TREND == 'up' else 'sign-down' }}" id="btcSign">
+                    {{ '▲ ' if data.crypto.BTC_TREND == 'up' else '▼ ' }}{{ data.crypto.BTC_CHG }}
+                </span>
+            </div>
+
+            <!-- 6. ETH -->
+            <div class="card-8k asset-eth">
+                <div class="asset-top">
+                    <span class="asset-name">ETH</span>
+                    <span class="asset-tag">ETHEREUM / USDT</span>
+                </div>
+                <div class="price-8k {{ 'price-up' if data.crypto.ETH_TREND == 'up' else 'price-down' }}" id="ethVal">{{ data.crypto.ETH }}</div>
+                <span class="sign-pill {{ 'sign-up' if data.crypto.ETH_TREND == 'up' else 'sign-down' }}" id="ethSign">
+                    {{ '▲ ' if data.crypto.ETH_TREND == 'up' else '▼ ' }}{{ data.crypto.ETH_CHG }}
+                </span>
             </div>
         </div>
 
-        <footer>⚠️ အရောင်းအဝယ်မပြုလုပ်ပါ သတင်းအချက်အလက်တင်ပြခြင်းပါ</footer>
+        <!-- Dedicated Placement: Binance AI Report Translation & Admin Output -->
+        <div class="sec-title">🧠 Binance AI Report ဘာသာပြန် နှင့် Admin Output</div>
+        <div class="grid-2">
+            <div class="card-8k binance-box-8k">
+                <div class="panel-head" style="color: var(--violet-8k);">
+                    <span>🌐 BINANCE AI REPORT ဘာသာပြန်</span>
+                    <span class="asset-tag">AUTO 4H</span>
+                </div>
+                <div class="panel-text" id="binanceMmBox">{{ data.binance_ai_mm }}</div>
+            </div>
+
+            <div class="card-8k admin-box-8k">
+                <div class="panel-head" style="color: var(--gold-8k);">
+                    <span>✍️ ADMIN OUTPUT</span>
+                    <span class="asset-tag">OFFICIAL</span>
+                </div>
+                <div class="panel-text" style="color: #fff3c4;" id="adminOutBox">{{ data.admin_output }}</div>
+            </div>
+        </div>
+
+        <!-- Gauges -->
+        <div class="sec-title">📊 Market Sentiment Gauges</div>
+        <div class="grid-4">
+            <div class="card-8k gauge-8k"><div class="gauge-lbl">WTI</div><div id="gWti"></div></div>
+            <div class="card-8k gauge-8k"><div class="gauge-lbl">Brent</div><div id="gBrent"></div></div>
+            <div class="card-8k gauge-8k"><div class="gauge-lbl">MOPs Mogas</div><div id="gMogas"></div></div>
+            <div class="card-8k gauge-8k"><div class="gauge-lbl">MOPs Gasoline</div><div id="gGasoline"></div></div>
+        </div>
+
+        <div class="foot-8k">⚠️ အရောင်းအဝယ်မပြုလုပ်ပါ သတင်းအချက်အလက်တင်ပြခြင်းပါ</div>
     </div>
 
     <script>
-        function makeGauge(selector, val) {
-            return new ApexCharts(document.querySelector(selector), {
-                series: [val],
-                chart: { type: 'radialBar', height: 145, sparkline: { enabled: true } },
+        function buildGauge(sel, score) {
+            return new ApexCharts(document.querySelector(sel), {
+                series: [score],
+                chart: { type: 'radialBar', height: 140, sparkline: { enabled: true } },
                 plotOptions: {
                     radialBar: {
                         startAngle: -90, endAngle: 90,
-                        track: { background: '#1e293b', strokeWidth: '78%' },
+                        track: { background: '#162038', strokeWidth: '78%' },
                         dataLabels: {
                             name: { show: false },
                             value: {
                                 offsetY: -4, fontSize: '13px', fontWeight: 800, color: '#ffffff',
-                                formatter: function(v) { return v >= 50 ? 'Bullish' : 'Bearish'; }
+                                formatter: function(v) { return v >= 50 ? '▲ Bullish' : '▼ Bearish'; }
                             }
                         }
                     }
                 },
-                fill: { colors: [val >= 50 ? '#10b981' : '#f43f5e'] },
+                fill: { colors: [score >= 50 ? '#00f59b' : '#ff3366'] },
                 theme: { mode: 'dark' }
             });
         }
-        makeGauge("#wtiGauge", {{ data.wti_gauge }}).render();
-        makeGauge("#brentGauge", {{ data.brent_gauge }}).render();
-        makeGauge("#mogasGauge", {{ data.mogas_gauge }}).render();
-        makeGauge("#dieselGauge", {{ data.diesel_gauge }}).render();
+        buildGauge("#gWti", {{ data.wti_gauge }}).render();
+        buildGauge("#gBrent", {{ data.brent_gauge }}).render();
+        buildGauge("#gMogas", {{ data.mogas_gauge }}).render();
+        buildGauge("#gGasoline", {{ data.gasoline_gauge }}).render();
 
-        async function refreshData() {
+        function applyTrendStyle(valEl, signEl, isUp, labelText) {
+            valEl.className = 'price-8k ' + (isUp ? 'price-up' : 'price-down');
+            signEl.className = 'sign-pill ' + (isUp ? 'sign-up' : 'sign-down');
+            signEl.innerText = (isUp ? '▲ ' : '▼ ') + labelText;
+        }
+
+        async function syncAll() {
             try {
                 const res = await fetch('/api/market');
                 const d = await res.json();
                 document.getElementById('syncTime').innerText = d.last_update;
-                document.getElementById('wtiPrice').innerText = d.display_prices.WTI;
-                document.getElementById('brentPrice').innerText = d.display_prices.BRENT;
-                document.getElementById('btcPrice').innerText = d.crypto.BTC;
-                document.getElementById('btcChg').innerText = d.crypto.BTC_CHG;
-                document.getElementById('ethPrice').innerText = d.crypto.ETH;
-                document.getElementById('ethChg').innerText = d.crypto.ETH_CHG;
-                document.getElementById('aiNews').innerText = d.ai_news;
+
+                document.getElementById('wtiVal').innerText = d.display_prices.WTI;
+                applyTrendStyle(
+                    document.getElementById('wtiVal'),
+                    document.getElementById('wtiSign'),
+                    d.trends.WTI === 'up',
+                    d.trends.WTI === 'up' ? 'တက် (BUY)' : 'ကျ (SELL)'
+                );
+
+                document.getElementById('brentVal').innerText = d.display_prices.BRENT;
+                applyTrendStyle(
+                    document.getElementById('brentVal'),
+                    document.getElementById('brentSign'),
+                    d.trends.BRENT === 'up',
+                    d.trends.BRENT === 'up' ? 'တက် (BUY)' : 'ကျ (SELL)'
+                );
+
+                document.getElementById('mogasVal').innerText = d.mops_display.MOGAS;
+                applyTrendStyle(
+                    document.getElementById('mogasVal'),
+                    document.getElementById('mogasSign'),
+                    d.mops_trends.MOGAS === 'up',
+                    d.mops_trends.MOGAS === 'up' ? 'တက်' : 'ကျ'
+                );
+
+                document.getElementById('gasolineVal').innerText = d.mops_display.GASOLINE;
+                applyTrendStyle(
+                    document.getElementById('gasolineVal'),
+                    document.getElementById('gasolineSign'),
+                    d.mops_trends.GASOLINE === 'up',
+                    d.mops_trends.GASOLINE === 'up' ? 'တက်' : 'ကျ'
+                );
+
+                document.getElementById('btcVal').innerText = d.crypto.BTC;
+                applyTrendStyle(
+                    document.getElementById('btcVal'),
+                    document.getElementById('btcSign'),
+                    d.crypto.BTC_TREND === 'up',
+                    d.crypto.BTC_CHG
+                );
+
+                document.getElementById('ethVal').innerText = d.crypto.ETH;
+                applyTrendStyle(
+                    document.getElementById('ethVal'),
+                    document.getElementById('ethSign'),
+                    d.crypto.ETH_TREND === 'up',
+                    d.crypto.ETH_CHG
+                );
+
+                document.getElementById('binanceMmBox').innerText = d.binance_ai_mm;
+                document.getElementById('adminOutBox').innerText = d.admin_output;
             } catch (e) {}
         }
-        setInterval(refreshData, 60000);
+        setInterval(syncAll, 60000);
     </script>
 </body>
 </html>
@@ -426,7 +530,7 @@ def update_ai_analysis(prices):
     spread = round(brent_val - wti_val, 2)
     fallback_lines = [
         f"● လက်ရှိ WTI ရေနံစိမ်းဈေးမှာ ${wti_val:,.2f} နှင့် Brent ဈေးမှာ ${brent_val:,.2f} ဖြစ်ပြီး Spread ${spread:,.2f} ရှိနေပါသည်။",
-        f"● Singapore MOPS MOGAS (${MOPS_N1B2_PRICE:,.2f}) နှင့် DIESEL 10PPM (${MOPS_SGB2_PRICE:,.2f}) ဈေးနှုန်းများကို ဆက်လက်စောင့်ကြည့်နေပါသည်။",
+        f"● MOPs Mogas (${MOPS_MOGAS_PRICE:,.2f}) နှင့် MOPs Gasoline (${MOPS_GASOLINE_PRICE:,.2f}) ဈေးနှုန်းများကို ဆက်လက်စောင့်ကြည့်နေပါသည်။",
     ]
     if headlines:
         fallback_lines.append(f"● လတ်တလော နိုင်ငံတကာစွမ်းအင်သတင်း - {headlines[0]}")
@@ -487,9 +591,11 @@ def generate_btc_eth_ai_report() -> str:
 
     current_market_cache["crypto"] = {
         "BTC": f"${btc['price']:,.2f}",
-        "BTC_CHG": f"{btc['change_24h']:+}%",
+        "BTC_CHG": f"{btc['change_24h']:+.2f}%",
+        "BTC_TREND": "up" if btc["change_24h"] >= 0 else "down",
         "ETH": f"${eth['price']:,.2f}",
-        "ETH_CHG": f"{eth['change_24h']:+}%"
+        "ETH_CHG": f"{eth['change_24h']:+.2f}%",
+        "ETH_TREND": "up" if eth["change_24h"] >= 0 else "down",
     }
 
     prompt = f"""
@@ -502,45 +608,46 @@ def generate_btc_eth_ai_report() -> str:
     Latest Headlines: {news}
 
     Format your response strictly with these sections in Burmese:
-    1. 📰 သတင်းနှင့် ဈေးကွက်အနှစ်ချုပ် (Market Drivers): (2 concise bullet points on what is moving BTC & ETH)
-    2. ⚖️ အရောင်း/အဝယ် အခြေအနေ (Buy/Sell Flow): (Analyze the buy vs sell pressure % and 4H SMA trend for BTC & ETH)
-    3. 🔮 ဈေးအတက်/အကျ ခန့်မှန်းသုံးသပ်ချက် (Outlook & Levels):
-       - BTC: Support, Resistance, and short-term bias (Bullish / Bearish / Neutral)
-       - ETH: Support, Resistance, and short-term bias (Bullish / Bearish / Neutral)
+    1. TLDR (အနှစ်ချုပ်): (1 clear summary sentence in Burmese)
+    2. Key Drivers (ဈေးကွက်တွန်းအားများ): (2-3 concise bullet points starting with '●' in Burmese)
+    3. Risk Assessment (အန္တရာယ် သုံးသပ်ချက်):
+       ● BTC: Support, Resistance, and bias (Bullish / Bearish / Neutral) in Burmese
+       ● ETH: Support, Resistance, and bias (Bullish / Bearish / Neutral) in Burmese
     Keep it sharp, objective, and easy to read on Telegram. Do not give financial advice.
     """
 
     ai_summary = ask_gemini(prompt)
     if not ai_summary:
-        btc_bias = "Bullish" if btc["sma_7_4h"] >= btc["sma_14_4h"] else "Bearish"
-        eth_bias = "Bullish" if eth["sma_7_4h"] >= eth["sma_14_4h"] else "Bearish"
+        btc_bias = "▲ Bullish (အတက်ဘက်)" if btc["sma_7_4h"] >= btc["sma_14_4h"] else "▼ Bearish (အကျဘက်)"
+        eth_bias = "▲ Bullish (အတက်ဘက်)" if eth["sma_7_4h"] >= eth["sma_14_4h"] else "▼ Bearish (အကျဘက်)"
         ai_summary = (
-            "1. 📰 သတင်းနှင့် ဈေးကွက်အနှစ်ချုပ်:\n"
-            f"● BTC (${btc['price']:,.2f}, {btc['change_24h']:+}%) နှင့် ETH (${eth['price']:,.2f}, {eth['change_24h']:+}%) ဈေးကွက်များ လှုပ်ရှားနေပါသည်။\n"
-            f"● လတ်တလော သတင်းများ - {news[:140]}\n\n"
-            "2. ⚖️ အရောင်း/အဝယ် အခြေအနေ:\n"
-            f"● BTC 4H Buy/Sell: {btc['buy_pressure_pct']}% / {btc['sell_pressure_pct']}% (SMA7: ${btc['sma_7_4h']:,.2f} vs SMA14: ${btc['sma_14_4h']:,.2f})\n"
-            f"● ETH 4H Buy/Sell: {eth['buy_pressure_pct']}% / {eth['sell_pressure_pct']}% (SMA7: ${eth['sma_7_4h']:,.2f} vs SMA14: ${eth['sma_14_4h']:,.2f})\n\n"
-            "3. 🔮 ဈေးအတက်/အကျ ခန့်မှန်းသုံးသပ်ချက်:\n"
-            f"● BTC: Support ${btc['low_24h']:,.2f} | Resistance ${btc['high_24h']:,.2f} ({btc_bias})\n"
-            f"● ETH: Support ${eth['low_24h']:,.2f} | Resistance ${eth['high_24h']:,.2f} ({eth_bias})"
+            "📌 TLDR (အနှစ်ချုပ်):\n"
+            f"● BTC (${btc['price']:,.2f}, {btc['change_24h']:+.2f}%) နှင့် ETH (${eth['price']:,.2f}, {eth['change_24h']:+.2f}%) ဈေးကွက်များ လှုပ်ရှားနေပါသည်။\n\n"
+            "📈 Key Drivers (ဈေးကွက်တွန်းအားများ):\n"
+            f"● BTC ဝယ်အား/ရောင်းအား: {btc['buy_pressure_pct']}% / {btc['sell_pressure_pct']}% (SMA7: ${btc['sma_7_4h']:,.2f} vs SMA14: ${btc['sma_14_4h']:,.2f})\n"
+            f"● ETH ဝယ်အား/ရောင်းအား: {eth['buy_pressure_pct']}% / {eth['sell_pressure_pct']}% (SMA7: ${eth['sma_7_4h']:,.2f} vs SMA14: ${eth['sma_14_4h']:,.2f})\n"
+            f"● သတင်းအနှစ်ချုပ်: {news[:150]}\n\n"
+            "🛡️ Risk Assessment (အန္တရာယ် သုံးသပ်ချက်):\n"
+            f"● BTC: Support ${btc['low_24h']:,.2f} | Resistance ${btc['high_24h']:,.2f} — {btc_bias}\n"
+            f"● ETH: Support ${eth['low_24h']:,.2f} | Resistance ${eth['high_24h']:,.2f} — {eth_bias}"
         )
     ai_summary = ai_summary.replace("**", "").replace("__", "")
+    current_market_cache["binance_ai_mm"] = ai_summary
 
     btc_arrow = "▲" if btc["change_24h"] >= 0 else "▼"
     eth_arrow = "▲" if eth["change_24h"] >= 0 else "▼"
 
     return (
-        "💎 BINANCE AI INTEL: BTC & ETH UPDATE 💎\n\n"
+        "💎 AUTO AI INTEL: BTC & ETH REPORT (မြန်မာဘာသာပြန်/သုံးသပ်ချက်) 💎\n\n"
         "💰 Live Update ဈေးနှုန်းများ (24H):\n"
-        f"• BTC/USDT: ${btc['price']:,.2f} ({btc['change_24h']:+}% {btc_arrow})\n"
+        f"• BTC/USDT: ${btc['price']:,.2f} ({btc['change_24h']:+.2f}% {btc_arrow})\n"
         f"  └ High: ${btc['high_24h']:,.2f} | Low: ${btc['low_24h']:,.2f} | Vol: ${btc['volume_24h_usdt']}M\n"
         f"  └ ဝယ်အား/ရောင်းအား: 🟢 Buy {btc['buy_pressure_pct']}% vs 🔴 Sell {btc['sell_pressure_pct']}%\n\n"
-        f"• ETH/USDT: ${eth['price']:,.2f} ({eth['change_24h']:+}% {eth_arrow})\n"
+        f"• ETH/USDT: ${eth['price']:,.2f} ({eth['change_24h']:+.2f}% {eth_arrow})\n"
         f"  └ High: ${eth['high_24h']:,.2f} | Low: ${eth['low_24h']:,.2f} | Vol: ${eth['volume_24h_usdt']}M\n"
         f"  └ ဝယ်အား/ရောင်းအား: 🟢 Buy {eth['buy_pressure_pct']}% vs 🔴 Sell {eth['sell_pressure_pct']}%\n\n"
         f"{ai_summary}\n\n"
-        f"🕒 Sync: {time.strftime('%I:%M %p')}\n"
+        f"🕒 Sync: {time.strftime('%I:%M %p')} (Auto 4H Update)\n"
         "⚠️ သတင်းအချက်အလက်နှင့် နည်းပညာပိုင်း သုံးသပ်ချက်သာ ဖြစ်ပါသည်။"
     )
 
@@ -579,89 +686,33 @@ def update_dashboard_data():
     for key in ["WTI", "BRENT"]:
         disp[key] = f"${prices[key]:,.2f}"
 
-    mops_prices = {"MOGAS": MOPS_N1B2_PRICE, "GASOLINE": MOPS_SGB2_PRICE}
-    mops_display = {"MOGAS": f"${MOPS_N1B2_PRICE:,.2f}", "GASOLINE": f"${MOPS_SGB2_PRICE:,.2f}"}
+    mops_prices = {"MOGAS": MOPS_MOGAS_PRICE, "GASOLINE": MOPS_GASOLINE_PRICE}
+    mops_display = {
+        "MOGAS": f"${MOPS_MOGAS_PRICE:,.2f}",
+        "GASOLINE": f"${MOPS_GASOLINE_PRICE:,.2f}"
+    }
+    mops_trends = {"MOGAS": MOPS_MOGAS_TREND, "GASOLINE": MOPS_GASOLINE_TREND}
 
     current_market_cache["prices"] = prices
     current_market_cache["display_prices"] = disp
     current_market_cache["trends"] = trends
     current_market_cache["mops_prices"] = mops_prices
     current_market_cache["mops_display"] = mops_display
+    current_market_cache["mops_trends"] = mops_trends
+    current_market_cache["admin_output"] = ADMIN_MESSAGE
     current_market_cache["last_update"] = time.strftime("%I:%M %p")
-    current_market_cache["wti_gauge"] = 65 if trends["WTI"] == "up" else 45
-    current_market_cache["brent_gauge"] = 68 if trends["BRENT"] == "up" else 48
-    current_market_cache["mogas_gauge"] = 60
-    current_market_cache["diesel_gauge"] = 65
+    current_market_cache["wti_gauge"] = 68 if trends["WTI"] == "up" else 38
+    current_market_cache["brent_gauge"] = 70 if trends["BRENT"] == "up" else 40
+    current_market_cache["mogas_gauge"] = 65 if mops_trends["MOGAS"] == "up" else 38
+    current_market_cache["gasoline_gauge"] = 66 if mops_trends["GASOLINE"] == "up" else 38
 
-def generate_telegram_msg():
-    d = current_market_cache["display_prices"]
-    t = current_market_cache["trends"]
-    mops_d = current_market_cache["mops_display"]
-    mops_s = current_market_cache["mops_signals"]
-
-    return (
-        "✨ 🛢 **(မင်္ဂလာရှိသောနေ့လေးဖြစ်ပါစေ)** 🛢 ✨\n\n"
-        "📊 **Energy Market Intelligence Update**\n\n"
-        "🌍 **Live Market Prices:**\n"
-        f"• **WTI Crude:** {d['WTI']} ({'BUY' if t['WTI']=='up' else 'SELL'})\n"
-        f"• **Brent Oil:** {d['BRENT']} ({'BUY' if t['BRENT']=='up' else 'SELL'})\n"
-        f"• **MOPS MOGAS:** {mops_d['MOGAS']} ({mops_s['MOGAS']})\n"
-        f"• **MOPS DIESEL 10PPM:** {mops_d['GASOLINE']} ({mops_s['GASOLINE']})\n\n"
-        f"✍️ **Admin Intel & Outlook:**\n{current_market_cache['admin_intel']}\n\n"
-        f"📰 **Market Analysis & News:**\n{current_market_cache['ai_news']}\n\n"
-        f"🕒 Sync: {current_market_cache['last_update']}\n\n"
-        "⚠️ **အရောင်းအဝယ်မပြုလုပ်ပါ သတင်းအချက်အလက်တင်ပြခြင်းပါ**"
-    )
-
-@bot.message_handler(commands=['start', 'btc', 'eth', 'crypto', 'oil', 'mops', 'ping'])
-def handle_commands(m):
-    txt = (m.text or "").strip().lower()
-    if txt.startswith("/ping"):
-        bot.reply_to(m, f"✅ Bot Active! Chat ID: {m.chat.id}")
-        return
-    if txt.startswith("/start"):
-        bot.reply_to(m, "✅ Bot Active! /eth, /btc, သို့မဟုတ် /oil ရိုက်ပို့ပြီး ကြည့်နိုင်ပါတယ်။")
-        return
-    if txt.startswith("/oil") or txt.startswith("/mops"):
-        update_dashboard_data()
-        current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
-        bot.send_message(m.chat.id, generate_telegram_msg())
-        return
-    if CRYPTO_PRIVATE_CHAT_ID != 0 and m.chat.id != CRYPTO_PRIVATE_CHAT_ID:
-        bot.reply_to(m, "🔒 ဒီ Crypto Report က Private Chat သီးသန့် ဖြစ်ပါတယ်။")
-        return
+@bot.message_handler(commands=['start'])
+def handle_start(m):
     try:
-        bot.reply_to(m, "⏳ Binance မှ BTC & ETH ဒေတာနှင့် သတင်းများ စုဆောင်းသုံးသပ်နေပါသည်...")
         report = generate_btc_eth_ai_report()
         bot.send_message(m.chat.id, report)
     except Exception as e:
         bot.reply_to(m, f"⚠️ Error: {e}")
-
-@bot.message_handler(func=lambda m: True)
-def handle_msg(m):
-    if not m.text:
-        return
-    txt = m.text.strip().lower()
-
-    if CRYPTO_PRIVATE_CHAT_ID != 0 and m.chat.id == CRYPTO_PRIVATE_CHAT_ID:
-        if any(k in txt for k in ["btc", "eth", "ခရစ်တို", "crypto"]):
-            try:
-                bot.reply_to(m, "⏳ Binance မှ BTC & ETH ဒေတာနှင့် သတင်းများ စုဆောင်းသုံးသပ်နေပါသည်...")
-                report = generate_btc_eth_ai_report()
-                bot.send_message(m.chat.id, report)
-            except Exception as e:
-                bot.reply_to(m, f"⚠️ Error: {e}")
-            return
-
-    if any(kw in txt for kw in ["mops", "singapore", "ဆီဈေး"]):
-        current_market_cache["last_mops_text"] = m.text
-    if "ဈေးနှုန်း" in m.text or "ဈေး" in m.text or "ဆီ" in m.text:
-        try:
-            update_dashboard_data()
-            current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
-            bot.reply_to(m, generate_telegram_msg())
-        except Exception:
-            pass
 
 def polling_worker():
     print("Polling worker started...", flush=True)
@@ -678,7 +729,6 @@ def polling_worker():
 
     if CRYPTO_PRIVATE_CHAT_ID != 0:
         try:
-            bot.send_message(CRYPTO_PRIVATE_CHAT_ID, "🟢 Bot Auto-Started! Live BTC & ETH Report ပို့နေပါသည်...")
             report = generate_btc_eth_ai_report()
             bot.send_message(CRYPTO_PRIVATE_CHAT_ID, report)
             print("Auto startup BTC/ETH report sent.", flush=True)
@@ -708,16 +758,11 @@ def telegram_loop():
         try:
             update_dashboard_data()
             current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
-            msg = generate_telegram_msg()
-            try:
-                bot.send_message(GROUP_CHAT_ID, msg)
-                print("Telegram Oil Group update sent.", flush=True)
-            except Exception as e:
-                print(f"Telegram oil broadcast error: {e}", flush=True)
-            post_to_facebook_page(msg)
+            if GROUP_CHAT_ID != 0:
+                bot.send_message(GROUP_CHAT_ID, current_market_cache["ai_news"])
         except Exception as e:
             print(f"Telegram loop error: {e}", flush=True)
-        time.sleep(28800)
+        time.sleep(14400)
 
 def crypto_ai_loop():
     while True:
@@ -725,7 +770,7 @@ def crypto_ai_loop():
             if CRYPTO_PRIVATE_CHAT_ID != 0:
                 report = generate_btc_eth_ai_report()
                 bot.send_message(CRYPTO_PRIVATE_CHAT_ID, report)
-                print("Private Crypto AI report sent.", flush=True)
+                print("Auto 4H Crypto AI report sent.", flush=True)
         except Exception as e:
             print(f"Crypto AI loop error: {e}", flush=True)
         time.sleep(14400)

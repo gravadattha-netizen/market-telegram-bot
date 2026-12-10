@@ -5,7 +5,7 @@ import os
 import xml.etree.ElementTree as ET
 from flask import Flask, render_template_string
 import telebot
-import google.generativeai as genai
+from google import genai
 
 app = Flask('')
 
@@ -19,7 +19,8 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "AIzaSyAKM5IAugwBdKxrWQ__igkDwjwITW
 FB_PAGE_ID = os.getenv("FB_PAGE_ID", "61596981080298")
 FB_PAGE_ACCESS_TOKEN = os.getenv("FB_PAGE_ACCESS_TOKEN", "YOUR_PAGE_ACCESS_TOKEN_HERE")
 
-genai.configure(api_key=GOOGLE_API_KEY)
+client = genai.Client(api_key=GOOGLE_API_KEY)
+GEMINI_MODEL = "gemini-2.5-flash"
 
 # =========================================================
 # ✍️ [ ADMIN INPUT ] - ဆီလုပ်ငန်းသတင်းများ ရေးထည့်ရန်နေရာ
@@ -28,10 +29,10 @@ ADMIN_MESSAGE = """● QR စနစ်ဖြင့်တစ်နိုင်င
 ● မန်ဘာများအားလုံး မိမိတို့ ပိုင်ဆိုင်မှုကို သေချာ စီမံခန့်ခွဲကြပါရန်။"""
 
 # =========================================================
-# 💵 [ MANUAL MOPS INPUT ] - ဂဏန်းမရှိသေးရင် 0.00 ထားပါ
+# 💵 [ MANUAL MOPS INPUT ] - MOPS MOGAS (RON 92) နှင့် MOPS 10PPM (DIESEL) ဈေးထည့်ရန်
 # =========================================================
-MOPS_N1B2_PRICE = 0.00
-MOPS_SGB2_PRICE = 0.00
+MOPS_N1B2_PRICE = 95.70
+MOPS_SGB2_PRICE = 128.26
 # =========================================================
 
 current_market_cache = {
@@ -39,12 +40,12 @@ current_market_cache = {
     "display_prices": {"WTI": "$71.70", "BRENT": "$76.00"},
     "trends": {"WTI": "up", "BRENT": "up"},
     "mops_prices": {"MOGAS": MOPS_N1B2_PRICE, "GASOLINE": MOPS_SGB2_PRICE},
-    "mops_display": {"MOGAS": f"${MOPS_N1B2_PRICE:.2f}", "GASOLINE": f"${MOPS_SGB2_PRICE:.2f}"},
-    "mops_signals": {"MOGAS": "SELL ▼", "GASOLINE": "BUY ▲"},
+    "mops_display": {"MOGAS": f"${MOPS_N1B2_PRICE:,.2f}", "GASOLINE": f"${MOPS_SGB2_PRICE:,.2f}"},
+    "mops_signals": {"MOGAS": "BUY ▲", "GASOLINE": "BUY ▲"},
     "last_update": "N/A",
     "wti_gauge": 50,
     "brent_gauge": 55,
-    "mogas_gauge": 40,
+    "mogas_gauge": 60,
     "diesel_gauge": 65,
     "ai_news": "● ကမ္ဘာ့ရေနံဈေးကွက်သတင်းများကို AI ဖြင့် သေချာစွာ အနှစ်ချုပ် သုံးသပ်နေပါသည်...",
     "last_mops_text": "No custom MOPS news forwarded from group yet. Waiting for member updates...",
@@ -55,13 +56,6 @@ DASHBOARD_HTML = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-EWB0JD6TR2"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-      gtag('config', 'G-EWB0JD6TR2');
-    </script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>⚡ Kyaw Gyi Energy Intelligence Hub</title>
@@ -72,28 +66,26 @@ DASHBOARD_HTML = """
         body { background-color: #0b0f19; color: #f1f5f9; padding: 15px; }
         .container { max-width: 1200px; margin: 0 auto; width: 100%; }
         header { text-align: center; margin-bottom: 20px; border-bottom: 1px solid #1e293b; padding-bottom: 15px; }
-        h1 { font-size: 1.5rem; color: #38bdf8; font-weight: 800; letter-spacing: 0.5px; }
+        h1 { font-size: 1.5rem; color: #38bdf8; font-weight: 800; }
         .greeting { color: #FFD700; font-size: 1rem; font-weight: bold; display: block; margin-top: 6px; }
         .sync-time { color: #64748b; font-size: 0.8rem; font-weight: bold; display: block; margin-top: 4px; }
-        .section-title { font-size: 0.95rem; color: #38bdf8; font-weight: bold; text-align: center; margin-bottom: 15px; text-transform: uppercase; letter-spacing: 0.5px; }
+        .section-title { font-size: 0.95rem; color: #38bdf8; font-weight: bold; text-align: center; margin-bottom: 15px; text-transform: uppercase; }
         .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; margin-bottom: 15px; }
         .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 15px; }
-        .card { background: #111726; border-radius: 14px; border: 1px solid #1e293b; padding: 16px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.2); text-align: center; }
+        .card { background: #111726; border-radius: 14px; border: 1px solid #1e293b; padding: 16px; text-align: center; }
         .card-title { font-size: 0.85rem; color: #94a3b8; font-weight: bold; text-transform: uppercase; margin-bottom: 8px; }
         .price-val { font-size: 1.4rem; font-weight: 800; color: #ffffff; margin-bottom: 10px; }
-        .badge { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 0.75rem; font-weight: 800; text-transform: uppercase; }
+        .badge { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 0.75rem; font-weight: 800; }
         .badge-buy { background-color: #10b981; color: #ffffff; }
         .badge-sell { background-color: #ef4444; color: #ffffff; }
-        .gauge-card { background: #111726; border-radius: 14px; padding: 12px; border: 1px solid #1e293b; text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; overflow: hidden; }
-        .gauge-header { font-size: 0.75rem; color: #94a3b8; font-weight: bold; margin-bottom: 8px; text-transform: uppercase; }
-        .chart-container { width: 100%; height: 110px; display: flex; justify-content: center; align-items: center; overflow: hidden; }
+        .gauge-card { background: #111726; border-radius: 14px; padding: 12px; border: 1px solid #1e293b; text-align: center; display: flex; flex-direction: column; align-items: center; }
+        .gauge-header { font-size: 0.75rem; color: #94a3b8; font-weight: bold; margin-bottom: 8px; }
+        .chart-container { width: 100%; height: 110px; display: flex; justify-content: center; align-items: center; }
         .ta-box { background: #111726; border: 1px solid #1e293b; border-radius: 14px; padding: 16px; margin-bottom: 15px; text-align: center; }
-        .news-card-title { font-size: 0.85rem; color: #94a3b8; font-weight: bold; text-transform: uppercase; margin-bottom: 12px; border-bottom: 1px solid #1e293b; padding-bottom: 6px; text-align: left; }
+        .news-card-title { font-size: 0.85rem; color: #94a3b8; font-weight: bold; margin-bottom: 12px; border-bottom: 1px solid #1e293b; padding-bottom: 6px; text-align: left; }
         .news-box { line-height: 1.7; font-size: 0.9rem; color: #e2e8f0; white-space: pre-line; text-align: left; }
         footer { text-align: center; color: #ef4444; font-size: 0.8rem; font-weight: bold; padding: 12px; background: #070a12; border-radius: 12px; border: 1px solid rgba(239, 68, 68, 0.2); margin-top: 10px; }
         @media (max-width: 768px) {
-            body { padding: 10px; }
-            h1 { font-size: 1.3rem; }
             .grid-2, .grid-3 { grid-template-columns: 1fr; gap: 12px; }
         }
     </style>
@@ -208,7 +200,13 @@ def home():
 
 bot = telebot.TeleBot(TG_TOKEN)
 
-# ======= [ FACEBOOK PAGE AUTO POST HELPER ] =======
+def ask_gemini(prompt: str) -> str:
+    response = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=prompt,
+    )
+    return response.text.strip() if (response and response.text) else ""
+
 def post_to_facebook_page(message: str):
     if not FB_PAGE_ACCESS_TOKEN or FB_PAGE_ACCESS_TOKEN == "YOUR_PAGE_ACCESS_TOKEN_HERE":
         return
@@ -223,7 +221,6 @@ def post_to_facebook_page(message: str):
     except Exception as e:
         print(f"FB Page Post Error: {e}")
 
-# ======= [ GEMINI AI ANALYSIS - OIL ] =======
 def update_ai_analysis(prices):
     try:
         headlines = []
@@ -231,12 +228,11 @@ def update_ai_analysis(prices):
         res = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
         root = ET.fromstring(res.content)
         for item in root.findall('.//item')[:4]:
-            text = item.find('title').text
-            if text:
-                headlines.append(text)
+            title_el = item.find('title')
+            if title_el is not None and title_el.text:
+                headlines.append(title_el.text.strip())
 
         raw_news = " | ".join(headlines) if headlines else "Oil market metrics are shifting."
-        model = genai.GenerativeModel('gemini-2.5-flash')
         prompt = (
             "Analyze the following oil prices and energy market news to provide a brief 3-bullet-point summary in Burmese. "
             "Keep it short, clear, and highly focused on petroleum/crude oil trends.\n\n"
@@ -247,20 +243,17 @@ def update_ai_analysis(prices):
             "2. Write completely in clean Burmese language.\n"
             "3. Do NOT mention gold, cryptocurrency, bitcoin, or currency indexes."
         )
-        response = model.generate_content(prompt)
-        if response.text and len(response.text.strip()) > 10:
-            return response.text.strip()
+        text = ask_gemini(prompt)
+        if text and len(text) > 10:
+            return text
     except Exception as e:
         print(f"Gemini oil error: {e}")
     return "● ကမ္ဘာ့ရေနံဈေးကွက်သည် လက်ရှိအခြေအနေတွင် ပုံမှန်အတိုင်း ဆက်လက်ရွေ့လျားနေပါသည်။\n● နိုင်ငံတကာစွမ်းအင်လိုအပ်ချက်နှင့် ထုတ်လုပ်မှုအခြေအနေများကို စောင့်ကြည့်ရပါမည်။"
 
-# ======= [ CRYPTO AI AGENT - BTC & ETH ONLY ] =======
 def fetch_binance_symbol_intel(symbol: str) -> dict:
-    ticker_url = "https://api.binance.com/api/v3/ticker/24hr"
-    t_res = requests.get(ticker_url, params={"symbol": symbol}, timeout=10).json()
-
-    klines_url = "https://api.binance.com/api/v3/klines"
-    k_res = requests.get(klines_url, params={"symbol": symbol, "interval": "4h", "limit": 14}, timeout=10).json()
+    base_url = "https://data-api.binance.vision/api/v3"
+    t_res = requests.get(f"{base_url}/ticker/24hr", params={"symbol": symbol}, timeout=10).json()
+    k_res = requests.get(f"{base_url}/klines", params={"symbol": symbol, "interval": "4h", "limit": 14}, timeout=10).json()
 
     closes = [float(c[4]) for c in k_res]
     latest = k_res[-1]
@@ -283,3 +276,208 @@ def fetch_binance_symbol_intel(symbol: str) -> dict:
         "sell_pressure_pct": sell_ratio,
         "sma_7_4h": sma_7,
         "sma_14_4h": sma_14,
+    }
+
+def fetch_binance_crypto_headlines() -> str:
+    headlines = []
+    feeds = [
+        "https://cointelegraph.com/rss/tag/bitcoin",
+        "https://cointelegraph.com/rss/tag/ethereum"
+    ]
+    for feed_url in feeds:
+        try:
+            res = requests.get(feed_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+            root = ET.fromstring(res.content)
+            for item in root.findall('.//item')[:3]:
+                title_el = item.find('title')
+                if title_el is not None and title_el.text:
+                    headlines.append(title_el.text.strip())
+        except Exception:
+            continue
+    return " | ".join(headlines[:6]) if headlines else "No major breaking headlines in the last few hours."
+
+def generate_btc_eth_ai_report() -> str:
+    btc = fetch_binance_symbol_intel("BTCUSDT")
+    eth = fetch_binance_symbol_intel("ETHUSDT")
+    news = fetch_binance_crypto_headlines()
+
+    prompt = f"""
+    You are a Binance-style Spot & Futures Market Intelligence Analyst focusing ONLY on BTC and ETH.
+    Based on the live trading metrics and latest news below, write a clean, structured Burmese report.
+    Do NOT use markdown symbols like ** or __ or * in your output. Use plain text and emojis only.
+
+    BTC Data: {btc}
+    ETH Data: {eth}
+    Latest Headlines: {news}
+
+    Format your response strictly with these sections in Burmese:
+    1. 📰 သတင်းနှင့် ဈေးကွက်အနှစ်ချုပ် (Market Drivers): (2 concise bullet points on what is moving BTC & ETH)
+    2. ⚖️ အရောင်း/အဝယ် အခြေအနေ (Buy/Sell Flow): (Analyze the buy vs sell pressure % and 4H SMA trend for BTC & ETH)
+    3. 🔮 ဈေးအတက်/အကျ ခန့်မှန်းသုံးသပ်ချက် (Outlook & Levels):
+       - BTC: Support, Resistance, and short-term bias (Bullish / Bearish / Neutral)
+       - ETH: Support, Resistance, and short-term bias (Bullish / Bearish / Neutral)
+    Keep it sharp, objective, and easy to read on Telegram. Do not give financial advice.
+    """
+
+    ai_summary = ask_gemini(prompt) or "AI သုံးသပ်ချက် ယာယီမရနိုင်ပါ။"
+    ai_summary = ai_summary.replace("**", "").replace("__", "")
+
+    btc_arrow = "▲" if btc["change_24h"] >= 0 else "▼"
+    eth_arrow = "▲" if eth["change_24h"] >= 0 else "▼"
+
+    return (
+        "💎 BINANCE AI INTEL: BTC & ETH UPDATE 💎\n\n"
+        "💰 Live Update ဈေးနှုန်းများ (24H):\n"
+        f"• BTC/USDT: ${btc['price']:,.2f} ({btc['change_24h']:+}% {btc_arrow})\n"
+        f"  └ High: ${btc['high_24h']:,.2f} | Low: ${btc['low_24h']:,.2f} | Vol: ${btc['volume_24h_usdt']}M\n"
+        f"  └ ဝယ်အား/ရောင်းအား: 🟢 Buy {btc['buy_pressure_pct']}% vs 🔴 Sell {btc['sell_pressure_pct']}%\n\n"
+        f"• ETH/USDT: ${eth['price']:,.2f} ({eth['change_24h']:+}% {eth_arrow})\n"
+        f"  └ High: ${eth['high_24h']:,.2f} | Low: ${eth['low_24h']:,.2f} | Vol: ${eth['volume_24h_usdt']}M\n"
+        f"  └ ဝယ်အား/ရောင်းအား: 🟢 Buy {eth['buy_pressure_pct']}% vs 🔴 Sell {eth['sell_pressure_pct']}%\n\n"
+        f"{ai_summary}\n\n"
+        f"🕒 Sync: {time.strftime('%I:%M %p')}\n"
+        "⚠️ သတင်းအချက်အလက်နှင့် နည်းပညာပိုင်း သုံးသပ်ချက်သာ ဖြစ်ပါသည်။"
+    )
+
+def fetch_yahoo_oil_price(symbol):
+    try:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1m&range=1d"
+        headers = {'User-Agent': 'Mozilla/5.0'}
+        response = requests.get(url, headers=headers, timeout=7).json()
+        meta = response['chart']['result'][0]['meta']
+        price = meta['regularMarketPrice']
+        prev_close = meta['previousClose']
+        trend = "up" if price >= prev_close else "down"
+        return round(float(price), 2), trend
+    except Exception as e:
+        print(f"Yahoo Finance error for {symbol}: {e}")
+        return None, None
+
+def update_dashboard_data():
+    prices = current_market_cache["prices"].copy()
+    disp = current_market_cache["display_prices"].copy()
+    trends = current_market_cache["trends"].copy()
+
+    wti_p, wti_t = fetch_yahoo_oil_price("CL=F")
+    if wti_p:
+        prices["WTI"] = wti_p
+        trends["WTI"] = wti_t
+
+    brent_p, brent_t = fetch_yahoo_oil_price("BZ=F")
+    if brent_p:
+        prices["BRENT"] = brent_p
+        trends["BRENT"] = brent_t
+    else:
+        prices["BRENT"] = round(prices["WTI"] + 4.10, 2)
+        trends["BRENT"] = trends["WTI"]
+
+    for key in ["WTI", "BRENT"]:
+        disp[key] = f"${prices[key]:,.2f}"
+
+    mops_prices = {"MOGAS": MOPS_N1B2_PRICE, "GASOLINE": MOPS_SGB2_PRICE}
+    mops_display = {"MOGAS": f"${MOPS_N1B2_PRICE:,.2f}", "GASOLINE": f"${MOPS_SGB2_PRICE:,.2f}"}
+
+    current_market_cache["prices"] = prices
+    current_market_cache["display_prices"] = disp
+    current_market_cache["trends"] = trends
+    current_market_cache["mops_prices"] = mops_prices
+    current_market_cache["mops_display"] = mops_display
+    current_market_cache["last_update"] = time.strftime("%I:%M %p")
+    current_market_cache["wti_gauge"] = 65 if trends["WTI"] == "up" else 45
+    current_market_cache["brent_gauge"] = 68 if trends["BRENT"] == "up" else 48
+    current_market_cache["mogas_gauge"] = 60
+    current_market_cache["diesel_gauge"] = 65
+
+def generate_telegram_msg():
+    d = current_market_cache["display_prices"]
+    t = current_market_cache["trends"]
+    mops_d = current_market_cache["mops_display"]
+    mops_s = current_market_cache["mops_signals"]
+
+    return (
+        "✨ 🛢 **(မင်္ဂလာရှိသောနေ့လေးဖြစ်ပါစေ)** 🛢 ✨\n\n"
+        "📊 **Energy Market Intelligence Update**\n\n"
+        "🌍 **Live Market Prices:**\n"
+        f"• **WTI Crude:** {d['WTI']} ({'BUY' if t['WTI']=='up' else 'SELL'})\n"
+        f"• **Brent Oil:** {d['BRENT']} ({'BUY' if t['BRENT']=='up' else 'SELL'})\n"
+        f"• **MOPS MOGAS:** {mops_d['MOGAS']} ({mops_s['MOGAS']})\n"
+        f"• **MOPS DIESEL 10PPM:** {mops_d['GASOLINE']} ({mops_s['GASOLINE']})\n\n"
+        f"✍️ **Admin Intel & Outlook:**\n{current_market_cache['admin_intel']}\n\n"
+        f"🤖 **AI Analysis:**\n{current_market_cache['ai_news']}\n\n"
+        f"🕒 Sync: {current_market_cache['last_update']}\n\n"
+        "⚠️ **အရောင်းအဝယ်မပြုလုပ်ပါ သတင်းအချက်အလက်တင်ပြခြင်းပါ**"
+    )
+
+@bot.message_handler(func=lambda m: True)
+def handle_msg(m):
+    if not m.text:
+        return
+    txt = m.text.strip().lower()
+
+    if CRYPTO_PRIVATE_CHAT_ID != 0 and m.chat.id == CRYPTO_PRIVATE_CHAT_ID:
+        if any(k in txt for k in ["/start", "/btc", "/eth", "/crypto", "btc", "eth", "ခရစ်တို"]):
+            try:
+                bot.reply_to(m, "⏳ Binance မှ BTC & ETH ဒေတာနှင့် သတင်းများ စုဆောင်းသုံးသပ်နေပါသည်...")
+                report = generate_btc_eth_ai_report()
+                bot.send_message(m.chat.id, report)
+            except Exception as e:
+                bot.reply_to(m, f"⚠️ Error: {e}")
+            return
+
+    if any(kw in txt for kw in ["mops", "singapore", "ဆီဈေး"]):
+        current_market_cache["last_mops_text"] = m.text
+    if "ဈေးနှုန်း" in m.text or "ဈေး" in m.text:
+        try:
+            bot.reply_to(m, generate_telegram_msg())
+        except Exception:
+            pass
+
+def dashboard_loop():
+    while True:
+        update_dashboard_data()
+        time.sleep(300)
+
+def telegram_loop():
+    while True:
+        update_dashboard_data()
+        current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
+        msg = generate_telegram_msg()
+        try:
+            bot.send_message(GROUP_CHAT_ID, msg)
+            print("Telegram Oil Group update sent.")
+        except Exception as e:
+            print(f"Telegram oil broadcast error: {e}")
+        post_to_facebook_page(msg)
+        time.sleep(28800)
+
+def crypto_ai_loop():
+    while True:
+        try:
+            if CRYPTO_PRIVATE_CHAT_ID != 0:
+                report = generate_btc_eth_ai_report()
+                bot.send_message(CRYPTO_PRIVATE_CHAT_ID, report)
+                print("Private Crypto AI report sent.")
+        except Exception as e:
+            print(f"Crypto AI loop error: {e}")
+        time.sleep(14400)
+
+if __name__ == "__main__":
+    try:
+        bot.delete_webhook(drop_pending_updates=True)
+    except Exception:
+        pass
+
+    update_dashboard_data()
+    current_market_cache["ai_news"] = update_ai_analysis(current_market_cache["prices"])
+
+    threading.Thread(target=dashboard_loop, daemon=True).start()
+    threading.Thread(target=telegram_loop, daemon=True).start()
+    threading.Thread(target=crypto_ai_loop, daemon=True).start()
+    threading.Thread(target=lambda: app.run(host='0.0.0.0', port=int(os.environ.get("PORT", 10000))), daemon=True).start()
+
+    while True:
+        try:
+            bot.polling(none_stop=True, timeout=60)
+        except Exception as e:
+            print(f"Bot polling crash, restarting...: {e}")
+            time.sleep(5)

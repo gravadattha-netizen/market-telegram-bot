@@ -13,7 +13,7 @@ app = Flask('')
 TG_TOKEN = os.getenv("TG_TOKEN", "8876036329:AAHPL6sdZxUJUK0icXwMCS_VwboZPg6sI_w")
 GROUP_CHAT_ID = int(os.getenv("GROUP_CHAT_ID", "-1003940722388"))
 CRYPTO_PRIVATE_CHAT_ID = int(os.getenv("CRYPTO_PRIVATE_CHAT_ID", "1553473784"))
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "AIzaSyAKM5IAugwBdKxrWQ__igkDwjwITW6f2kc")
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "AQ.Ab8RN6K9vAEQneK0aEiPfGXz90zd7_Zs42vM738t8vLVbA08Jw")
 
 # ======= [ FACEBOOK PAGE AUTO POST CONFIG ] =======
 FB_PAGE_ID = os.getenv("FB_PAGE_ID", "61596981080298")
@@ -201,9 +201,15 @@ def home():
 bot = telebot.TeleBot(TG_TOKEN)
 
 def ask_gemini(prompt: str) -> str:
-    model = genai.GenerativeModel(GEMINI_MODEL)
-    response = model.generate_content(prompt)
-    return response.text.strip() if (response and response.text) else ""
+    if not GOOGLE_API_KEY:
+        return ""
+    try:
+        model = genai.GenerativeModel(GEMINI_MODEL)
+        response = model.generate_content(prompt)
+        return response.text.strip() if (response and response.text) else ""
+    except Exception as e:
+        print(f"Gemini generate error: {e}")
+        return ""
 
 def post_to_facebook_page(message: str):
     if not FB_PAGE_ACCESS_TOKEN or FB_PAGE_ACCESS_TOKEN == "YOUR_PAGE_ACCESS_TOKEN_HERE":
@@ -317,7 +323,19 @@ def generate_btc_eth_ai_report() -> str:
     Keep it sharp, objective, and easy to read on Telegram. Do not give financial advice.
     """
 
-    ai_summary = ask_gemini(prompt) or "AI သုံးသပ်ချက် ယာယီမရနိုင်ပါ။"
+    ai_summary = ask_gemini(prompt)
+    if not ai_summary:
+        ai_summary = (
+            "1. 📰 သတင်းနှင့် ဈေးကွက်အနှစ်ချုပ်:\n"
+            f"● BTC နှင့် ETH ဈေးကွက်များသည် 24H ပြောင်းလဲမှု ({btc['change_24h']:+}% / {eth['change_24h']:+}%) ဖြင့် လှုပ်ရှားနေပါသည်။\n"
+            "● လတ်တလော ခရစ်တိုသတင်းများနှင့် ငွေကြေးစီးဆင်းမှုအပေါ် ဈေးကွက်က စောင့်ကြည့်နေပါသည်။\n\n"
+            "2. ⚖️ အရောင်း/အဝယ် အခြေအနေ:\n"
+            f"● BTC 4H Buy/Sell: {btc['buy_pressure_pct']}% / {btc['sell_pressure_pct']}% (SMA7: ${btc['sma_7_4h']:,.2f} vs SMA14: ${btc['sma_14_4h']:,.2f})\n"
+            f"● ETH 4H Buy/Sell: {eth['buy_pressure_pct']}% / {eth['sell_pressure_pct']}% (SMA7: ${eth['sma_7_4h']:,.2f} vs SMA14: ${eth['sma_14_4h']:,.2f})\n\n"
+            "3. 🔮 ဈေးအတက်/အကျ ခန့်မှန်းသုံးသပ်ချက်:\n"
+            f"● BTC: Low ${btc['low_24h']:,.2f} ~ High ${btc['high_24h']:,.2f}\n"
+            f"● ETH: Low ${eth['low_24h']:,.2f} ~ High ${eth['high_24h']:,.2f}"
+        )
     ai_summary = ai_summary.replace("**", "").replace("__", "")
 
     btc_arrow = "▲" if btc["change_24h"] >= 0 else "▼"
@@ -406,6 +424,25 @@ def generate_telegram_msg():
         "⚠️ **အရောင်းအဝယ်မပြုလုပ်ပါ သတင်းအချက်အလက်တင်ပြခြင်းပါ**"
     )
 
+@bot.message_handler(commands=['start', 'btc', 'eth', 'crypto', 'ping'])
+def handle_commands(m):
+    txt = (m.text or "").strip().lower()
+    if txt.startswith("/ping"):
+        bot.reply_to(m, f"✅ Bot Active! Chat ID: {m.chat.id}")
+        return
+    if txt.startswith("/start"):
+        bot.reply_to(m, "✅ Crypto & Market Bot Active! /eth သို့မဟုတ် /btc ရိုက်ပို့ပြီး သုံးသပ်ချက် ကြည့်နိုင်ပါတယ်။")
+        return
+    if CRYPTO_PRIVATE_CHAT_ID != 0 and m.chat.id != CRYPTO_PRIVATE_CHAT_ID:
+        bot.reply_to(m, "🔒 ဒီ Crypto Report က Private Chat သီးသန့် ဖြစ်ပါတယ်။")
+        return
+    try:
+        bot.reply_to(m, "⏳ Binance မှ BTC & ETH ဒေတာနှင့် သတင်းများ စုဆောင်းသုံးသပ်နေပါသည်...")
+        report = generate_btc_eth_ai_report()
+        bot.send_message(m.chat.id, report)
+    except Exception as e:
+        bot.reply_to(m, f"⚠️ Error: {e}")
+
 @bot.message_handler(func=lambda m: True)
 def handle_msg(m):
     if not m.text:
@@ -413,7 +450,7 @@ def handle_msg(m):
     txt = m.text.strip().lower()
 
     if CRYPTO_PRIVATE_CHAT_ID != 0 and m.chat.id == CRYPTO_PRIVATE_CHAT_ID:
-        if any(k in txt for k in ["/start", "/btc", "/eth", "/crypto", "btc", "eth", "ခရစ်တို"]):
+        if any(k in txt for k in ["btc", "eth", "ခရစ်တို", "crypto"]):
             try:
                 bot.reply_to(m, "⏳ Binance မှ BTC & ETH ဒေတာနှင့် သတင်းများ စုဆောင်းသုံးသပ်နေပါသည်...")
                 report = generate_btc_eth_ai_report()
@@ -460,6 +497,9 @@ def crypto_ai_loop():
         time.sleep(14400)
 
 if __name__ == "__main__":
+    threading.Thread(target=lambda: app.run(host='0.0.0.0', port=int(os.environ.get("PORT", 10000))), daemon=True).start()
+    time.sleep(1)
+
     try:
         bot.delete_webhook(drop_pending_updates=True)
     except Exception:
@@ -471,11 +511,16 @@ if __name__ == "__main__":
     threading.Thread(target=dashboard_loop, daemon=True).start()
     threading.Thread(target=telegram_loop, daemon=True).start()
     threading.Thread(target=crypto_ai_loop, daemon=True).start()
-    threading.Thread(target=lambda: app.run(host='0.0.0.0', port=int(os.environ.get("PORT", 10000))), daemon=True).start()
 
+    print("Starting Telegram polling...")
     while True:
         try:
-            bot.polling(none_stop=True, timeout=60)
+            bot.polling(none_stop=True, interval=2, timeout=30)
         except Exception as e:
-            print(f"Bot polling crash, restarting...: {e}")
-            time.sleep(5)
+            err_str = str(e)
+            if "409" in err_str or "Conflict" in err_str:
+                print("409 Conflict detected — waiting 15s for other getUpdates instance to release...")
+                time.sleep(15)
+            else:
+                print(f"Bot polling crash, restarting...: {e}")
+                time.sleep(5)

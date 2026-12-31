@@ -825,4 +825,5 @@ if __name__ == "__main__":
     threading.Thread(target=mail_watcher_loop, daemon=True).start()
     threading.Thread(target=news_watcher_loop, daemon=True).start()
     threading.Thread(target=polling_loop, daemon=True).start()
-    port = int(os.getenv
+    port = int(os.getenv("PORT", "10000"))
+    app.run(host="0.0.0.0", port=port)

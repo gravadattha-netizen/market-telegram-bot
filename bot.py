@@ -4,13 +4,10 @@ import uuid
 import html
 import email
 import imaplib
-import socket
-import smtplib
 import threading
 import time
 import xml.etree.ElementTree as ET
 from email.header import decode_header
-from email.message import EmailMessage
 
 import requests
 from flask import Flask, jsonify, render_template_string
@@ -25,8 +22,6 @@ MAIL_ADMIN_CHAT_ID = int(
     re.sub(r"[^\d-]", "", os.getenv("MAIL_ADMIN_CHAT_ID", "1553473784")) or "1553473784"
 )
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "").strip()
-RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
-MAIL_FROM_OVERRIDE = os.getenv("MAIL_FROM_OVERRIDE", "").strip()
 
 MAIL_CHECK_INTERVAL = int(os.getenv("MAIL_CHECK_INTERVAL", "120").strip())
 NEWS_REFRESH_INTERVAL = int(os.getenv("NEWS_REFRESH_INTERVAL", "300").strip())
@@ -37,9 +32,6 @@ ADMIN_QR_STATION_COUNT = os.getenv("ADMIN_QR_STATION_COUNT", "၁၉၇၅").str
 ADMIN_EXTRA_NOTE = os.getenv("ADMIN_EXTRA_NOTE", "(     )").strip() or "(     )"
 
 IMAP_HOST = "imap.gmail.com"
-SMTP_HOST = "smtp.gmail.com"
-SMTP_SSL_PORT = 465
-SMTP_TLS_PORT = 587
 
 bot = telebot.TeleBot(TG_TOKEN, parse_mode="HTML")
 app = Flask(__name__)
@@ -279,92 +271,22 @@ def fetch_unread_mails(limit=10):
     return results
 
 
-def _resolve_ipv4_host(host, port):
-    infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
-    if not infos:
-        raise OSError(f"No IPv4 address for {host}:{port}")
-    return infos[0][4][0]
-
-
-def send_email_reply(to_addr, subject, reply_text):
-    re_subject = subject if subject.lower().startswith("re:") else f"Re: {subject}"
-
-    # 1) Resend HTTPS API (bypasses Render outbound SMTP port blocks)
-    if RESEND_API_KEY:
-        sender = MAIL_FROM_OVERRIDE or "onboarding@resend.dev"
-        payload = {
-            "from": sender,
-            "to": [to_addr],
-            "subject": re_subject,
-            "text": reply_text,
-        }
-        if MAIL_USER:
-            payload["reply_to"] = MAIL_USER
-
-        r = requests.post(
-            "https://api.resend.com/emails",
-            headers={
-                "Authorization": f"Bearer {RESEND_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=20,
-        )
-        if not r.ok:
-            raise RuntimeError(f"Resend {r.status_code}: {r.text[:300]}")
-        return
-
-    # 2) Fallback SMTP attempts if RESEND_API_KEY is not set
-    if not MAIL_USER or not MAIL_APP_PASSWORD:
-        raise RuntimeError("RESEND_API_KEY or Gmail SMTP credentials missing")
-
-    msg = EmailMessage()
-    msg["From"] = MAIL_USER
-    msg["To"] = to_addr
-    msg["Subject"] = re_subject
-    msg.set_content(reply_text)
-
-    errors = []
-    for label, port, use_ssl in [
-        ("SSL465-IPv4", SMTP_SSL_PORT, True),
-        ("TLS587-IPv4", SMTP_TLS_PORT, False),
-    ]:
-        try:
-            ip4 = _resolve_ipv4_host(SMTP_HOST, port)
-            if use_ssl:
-                with smtplib.SMTP_SSL(ip4, port, timeout=20) as smtp:
-                    smtp.ehlo()
-                    smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
-                    smtp.send_message(msg)
-            else:
-                with smtplib.SMTP(ip4, port, timeout=20) as smtp:
-                    smtp.ehlo()
-                    smtp.starttls()
-                    smtp.ehlo()
-                    smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
-                    smtp.send_message(msg)
-            return
-        except Exception as e:
-            errors.append(f"{label}: {e}")
-
-    raise RuntimeError(" | ".join(errors))
-
-
-def send_mail_approval_to_telegram(mail_id, item):
+def send_mail_draft_to_telegram(mail_id, item):
     markup = InlineKeyboardMarkup()
     markup.row(
-        InlineKeyboardButton("Approve & Send", callback_data=f"approve:{mail_id}"),
-        InlineKeyboardButton("Skip", callback_data=f"skip:{mail_id}"),
+        InlineKeyboardButton("Seen & Reply Copy", callback_data=f"seen:{mail_id}"),
+        InlineKeyboardButton("Skipped", callback_data=f"skipped:{mail_id}"),
     )
     safe_from = html.escape(item["from_raw"])
     safe_subj = html.escape(item["subject"])
-    safe_draft = html.escape(item["draft"][:1200])
+    safe_draft = html.escape(item["draft"][:1500])
 
     text = (
         f"<b>Unread Mail</b> (ID: <code>{mail_id}</code>)\n"
         f"<b>From:</b> {safe_from}\n"
         f"<b>Subject:</b> {safe_subj}\n\n"
-        f"<b>Draft Reply:</b>\n<pre>{safe_draft}</pre>"
+        f"<b>Draft Reply (နှိပ်ပြီး Copy ယူပါ):</b>\n"
+        f"<pre><code>{safe_draft}</code></pre>"
     )
     sent = bot.send_message(MAIL_ADMIN_CHAT_ID, text, reply_markup=markup)
     item["tg_chat_id"] = sent.chat.id
@@ -394,7 +316,7 @@ def check_and_queue_mails(target_chat_id=None, notify_if_empty=False):
             }
             pending_mails[mail_id] = record
 
-        send_mail_approval_to_telegram(mail_id, record)
+        send_mail_draft_to_telegram(mail_id, record)
         queued.append(record)
 
     now_str = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -430,7 +352,7 @@ def cmd_checkmail(message):
     ).start()
 
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith(("approve:", "skip:")))
+@bot.callback_query_handler(func=lambda call: call.data.startswith(("seen:", "skipped:")))
 def handle_mail_callback(call):
     action, mail_id = call.data.split(":", 1)
 
@@ -449,23 +371,19 @@ def handle_mail_callback(call):
             safe_answer(f"Already {record['status']}")
             return
 
-        if action == "approve":
+        if action == "seen":
+            record["status"] = "seen"
+            safe_answer("Seen & Reply Copy — Dashboard မှာ seen ပြောင်းပါပြီ။")
             try:
-                send_email_reply(record["from_addr"], record["subject"], record["draft"])
-                record["status"] = "sent"
-                safe_answer("Reply ပို့ပြီးပါပြီ။")
-                try:
-                    bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
-                except Exception:
-                    pass
-                bot.send_message(
-                    call.message.chat.id,
-                    f"Sent reply to {html.escape(record['from_addr'])} (ID: <code>{mail_id}</code>)",
-                )
-            except Exception as e:
-                record["status"] = "failed"
-                safe_answer("Send failed")
-                bot.send_message(call.message.chat.id, f"Mail send error ({mail_id}): {html.escape(str(e))}")
+                bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
+            except Exception:
+                pass
+            safe_draft = html.escape(record["draft"][:1500])
+            bot.send_message(
+                call.message.chat.id,
+                f"<b>Seen &amp; Reply Copy</b> (ID: <code>{mail_id}</code>)\n"
+                f"<pre><code>{safe_draft}</code></pre>",
+            )
         else:
             record["status"] = "skipped"
             safe_answer("Skipped")
@@ -473,6 +391,10 @@ def handle_mail_callback(call):
                 bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
             except Exception:
                 pass
+            bot.send_message(
+                call.message.chat.id,
+                f"Skipped mail (ID: <code>{mail_id}</code>)",
+            )
 
 
 def fetch_crypto_prices():
@@ -640,9 +562,8 @@ DASHBOARD_HTML = """
     th { color: var(--yellow); text-transform: uppercase; letter-spacing: 0.06em; }
     .badge { padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; }
     .pending { background: rgba(250, 204, 21, 0.22); color: #fef08a; border: 1px solid rgba(250, 204, 21, 0.65); }
-    .sent    { background: rgba(34, 197, 94, 0.22); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.65); }
+    .seen    { background: rgba(34, 197, 94, 0.22); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.65); }
     .skipped { background: rgba(59, 130, 246, 0.22); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.65); }
-    .failed  { background: rgba(239, 68, 68, 0.24); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.65); }
   </style>
 </head>
 <body>
@@ -718,7 +639,7 @@ DASHBOARD_HTML = """
         <ul>
           <li>Admin Note: {{ admin_note }}</li>
           <li>Admin Chat ID: {{ admin_chat_id }}</li>
-          <li>Mail Account: {{ mail_user }}</li>
+          <li>Mail Account: {{ mail_user }} (Seen &amp; Copy Mode)</li>
         </ul>
       </div>
     </div>

@@ -117,6 +117,23 @@ def call_gemini(prompt, timeout=20):
     return data["candidates"][0]["content"]["parts"][0]["text"].strip()
 
 
+def google_translate_to_my(text):
+    """Fallback free translator so Burmese news always works even if Gemini fails."""
+    if not text:
+        return ""
+    try:
+        r = requests.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "en", "tl": "my", "dt": "t", "q": text},
+            timeout=10,
+        )
+        r.raise_for_status()
+        data = r.json()
+        return "".join(chunk[0] for chunk in data[0] if chunk and chunk[0]).strip()
+    except Exception:
+        return text
+
+
 def generate_draft_reply(sender, subject, body):
     fallback = (
         f"Hello,\n\nThank you for your email regarding \"{subject}\". "
@@ -134,48 +151,46 @@ def generate_draft_reply(sender, subject, body):
 
 
 def translate_headlines_to_myanmar(items):
-    if not items or not GOOGLE_API_KEY:
-        return [
-            {
-                "title": it["title"],
-                "orig_title": it["title"],
-                "link": it["link"],
-                "published": it["published"],
-            }
-            for it in items
-        ]
+    if not items:
+        return []
 
-    numbered = "\n".join(f"{idx + 1}. {it['title']}" for idx, it in enumerate(items))
-    prompt = (
-        "Translate each crypto/finance headline below into natural, accurate Burmese (Myanmar). "
-        "Keep tickers (BTC, ETH, AI, NSA, Fed, CPI) and numbers clear. "
-        "Return ONLY the translated lines, one per line, in the exact same order without numbering.\n\n"
-        f"{numbered}"
-    )
-    try:
-        raw_out = call_gemini(prompt, timeout=25)
-        lines = [ln.strip() for ln in raw_out.splitlines() if ln.strip()]
-        cleaned = [re.sub(r"^\d+[\).\-\s]+", "", ln).strip() for ln in lines]
-        out = []
-        for idx, it in enumerate(items):
-            mm_title = cleaned[idx] if idx < len(cleaned) and cleaned[idx] else it["title"]
-            out.append({
-                "title": mm_title,
-                "orig_title": it["title"],
-                "link": it["link"],
-                "published": it["published"],
-            })
-        return out
-    except Exception:
-        return [
-            {
-                "title": it["title"],
-                "orig_title": it["title"],
-                "link": it["link"],
-                "published": it["published"],
-            }
-            for it in items
-        ]
+    # 1) Try Gemini for natural Burmese summary translation
+    if GOOGLE_API_KEY:
+        numbered = "\n".join(f"{idx + 1}. {it['title']}" for idx, it in enumerate(items))
+        prompt = (
+            "Summarize and translate each crypto/finance headline below into short, natural Burmese (Myanmar). "
+            "Keep tickers (BTC, ETH, AI, NSA, Fed, CPI) and numbers clear. "
+            "Return ONLY the translated lines, one per line, in the exact same order without numbering.\n\n"
+            f"{numbered}"
+        )
+        try:
+            raw_out = call_gemini(prompt, timeout=25)
+            lines = [ln.strip() for ln in raw_out.splitlines() if ln.strip()]
+            cleaned = [re.sub(r"^\d+[\).\-\s]+", "", ln).strip() for ln in lines]
+            if len(cleaned) >= len(items):
+                return [
+                    {
+                        "title": cleaned[idx] or google_translate_to_my(it["title"]),
+                        "orig_title": it["title"],
+                        "link": it["link"],
+                        "published": it["published"],
+                    }
+                    for idx, it in enumerate(items)
+                ]
+        except Exception:
+            pass
+
+    # 2) Reliable fallback: Google Translate endpoint
+    out = []
+    for it in items:
+        mm_title = google_translate_to_my(it["title"])
+        out.append({
+            "title": mm_title or it["title"],
+            "orig_title": it["title"],
+            "link": it["link"],
+            "published": it["published"],
+        })
+    return out
 
 
 def fetch_binance_updates(limit=6):
@@ -279,14 +294,14 @@ def send_mail_draft_to_telegram(mail_id, item):
     )
     safe_from = html.escape(item["from_raw"])
     safe_subj = html.escape(item["subject"])
-    safe_draft = html.escape(item["draft"][:1500])
+    safe_draft = html.escape(item["draft"][:2500])
 
     text = (
-        f"<b>Unread Mail</b> (ID: <code>{mail_id}</code>)\n"
+        f"<b>Unread Mail</b> (ID: {mail_id})\n"
         f"<b>From:</b> {safe_from}\n"
         f"<b>Subject:</b> {safe_subj}\n\n"
-        f"<b>Draft Reply (နှိပ်ပြီး Copy ယူပါ):</b>\n"
-        f"<pre><code>{safe_draft}</code></pre>"
+        f"<b>Draft Reply (Normal Size - Copy ယူရန်):</b>\n"
+        f"{safe_draft}"
     )
     sent = bot.send_message(MAIL_ADMIN_CHAT_ID, text, reply_markup=markup)
     item["tg_chat_id"] = sent.chat.id
@@ -378,11 +393,10 @@ def handle_mail_callback(call):
                 bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
             except Exception:
                 pass
-            safe_draft = html.escape(record["draft"][:1500])
+            safe_draft = html.escape(record["draft"][:2500])
             bot.send_message(
                 call.message.chat.id,
-                f"<b>Seen &amp; Reply Copy</b> (ID: <code>{mail_id}</code>)\n"
-                f"<pre><code>{safe_draft}</code></pre>",
+                f"<b>Seen &amp; Reply Copy</b> (ID: {mail_id})\n\n{safe_draft}",
             )
         else:
             record["status"] = "skipped"
@@ -393,7 +407,7 @@ def handle_mail_callback(call):
                 pass
             bot.send_message(
                 call.message.chat.id,
-                f"Skipped mail (ID: <code>{mail_id}</code>)",
+                f"Skipped mail (ID: {mail_id})",
             )
 
 
@@ -533,9 +547,9 @@ DASHBOARD_HTML = """
       font-size: 10px; font-weight: 900; padding: 4px 9px; border-radius: 999px;
       background: rgba(250, 204, 21, 0.2); color: #fef08a; border: 1px solid rgba(250, 204, 21, 0.6);
     }
-    ul { margin: 0; padding-left: 18px; line-height: 1.7; font-size: 13px; color: var(--muted); }
-    .news-list li { margin-bottom: 8px; }
-    .news-list a { color: #f8fafc; text-decoration: none; font-weight: 700; }
+    ul { margin: 0; padding-left: 18px; line-height: 1.7; font-size: 14px; color: var(--muted); }
+    .news-list li { margin-bottom: 10px; }
+    .news-list a { color: #f8fafc; text-decoration: none; font-weight: 700; font-size: 14px; }
     .news-list a:hover { color: #fef08a; text-decoration: underline; }
     .news-orig { display: block; color: #94a3b8; font-size: 11px; margin-top: 2px; }
     .news-meta { color: #86efac; font-size: 11px; margin-left: 4px; }
@@ -543,7 +557,7 @@ DASHBOARD_HTML = """
     .admin-box {
       padding: 12px; border-radius: 12px;
       background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(250, 204, 21, 0.45);
-      color: #fef08a; font-size: 13px; font-weight: 700; line-height: 1.65; margin-bottom: 10px;
+      color: #fef08a; font-size: 14px; font-weight: 700; line-height: 1.65; margin-bottom: 10px;
     }
 
     .mail-head { display: flex; flex-direction: column; gap: 10px; }
@@ -558,9 +572,9 @@ DASHBOARD_HTML = """
 
     .table-wrap { width: 100%; overflow-x: auto; margin-top: 10px; }
     table { width: 100%; border-collapse: collapse; min-width: 480px; }
-    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.2); font-size: 12px; }
-    th { color: var(--yellow); text-transform: uppercase; letter-spacing: 0.06em; }
-    .badge { padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.2); font-size: 13px; }
+    th { color: var(--yellow); text-transform: uppercase; letter-spacing: 0.06em; font-size: 12px; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; }
     .pending { background: rgba(250, 204, 21, 0.22); color: #fef08a; border: 1px solid rgba(250, 204, 21, 0.65); }
     .seen    { background: rgba(34, 197, 94, 0.22); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.65); }
     .skipped { background: rgba(59, 130, 246, 0.22); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.65); }
@@ -648,7 +662,7 @@ DASHBOARD_HTML = """
       <div class="mail-head">
         <div>
           <div class="label" style="font-size:14px;">Unread Mail Queue</div>
-          <div id="mail-summary" style="color:#fde047; font-size:12px; font-weight:700; margin-top:4px;">Loading...</div>
+          <div id="mail-summary" style="color:#fde047; font-size:13px; font-weight:700; margin-top:4px;">Loading...</div>
         </div>
         <button class="btn" onclick="refreshAll()">Refresh Now</button>
       </div>
@@ -811,5 +825,4 @@ if __name__ == "__main__":
     threading.Thread(target=mail_watcher_loop, daemon=True).start()
     threading.Thread(target=news_watcher_loop, daemon=True).start()
     threading.Thread(target=polling_loop, daemon=True).start()
-    port = int(os.getenv("PORT", "10000"))
-    app.run(host="0.0.0.0", port=port)
+    port = int(os.getenv

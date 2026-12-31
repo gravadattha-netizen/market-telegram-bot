@@ -1,6 +1,7 @@
 import os
 import re
 import uuid
+import html
 import email
 import imaplib
 import smtplib
@@ -18,7 +19,9 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 TG_TOKEN = os.getenv("TG_TOKEN", "").strip()
 MAIL_USER = os.getenv("MAIL_USER", "gravadattha@gmail.com").strip()
 MAIL_APP_PASSWORD = os.getenv("MAIL_APP_PASSWORD", "").replace(" ", "").strip()
-MAIL_ADMIN_CHAT_ID = int(re.sub(r"[^\d-]", "", os.getenv("MAIL_ADMIN_CHAT_ID", "1553473784")) or "1553473784")
+MAIL_ADMIN_CHAT_ID = int(
+    re.sub(r"[^\d-]", "", os.getenv("MAIL_ADMIN_CHAT_ID", "1553473784")) or "1553473784"
+)
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "").strip()
 MAIL_CHECK_INTERVAL = int(os.getenv("MAIL_CHECK_INTERVAL", "120").strip())
 
@@ -32,6 +35,12 @@ app = Flask(__name__)
 pending_mails = {}
 seen_uids = set()
 state_lock = threading.Lock()
+last_mail_check = {
+    "checked_at": "Never",
+    "unread_count": 0,
+    "has_mail": False,
+    "message": "Not checked yet",
+}
 
 
 def decode_mime_header(value):
@@ -163,20 +172,25 @@ def send_mail_approval_to_telegram(mail_id, item):
         InlineKeyboardButton("Approve & Send", callback_data=f"approve:{mail_id}"),
         InlineKeyboardButton("Skip", callback_data=f"skip:{mail_id}"),
     )
+    safe_from = html.escape(item["from_raw"])
+    safe_subj = html.escape(item["subject"])
+    safe_draft = html.escape(item["draft"][:1200])
+
     text = (
         f"<b>Unread Mail</b> (ID: <code>{mail_id}</code>)\n"
-        f"<b>From:</b> {item['from_raw']}\n"
-        f"<b>Subject:</b> {item['subject']}\n\n"
-        f"<b>Draft Reply:</b>\n<pre>{item['draft'][:1200]}</pre>"
+        f"<b>From:</b> {safe_from}\n"
+        f"<b>Subject:</b> {safe_subj}\n\n"
+        f"<b>Draft Reply:</b>\n<pre>{safe_draft}</pre>"
     )
     sent = bot.send_message(MAIL_ADMIN_CHAT_ID, text, reply_markup=markup)
     item["tg_chat_id"] = sent.chat.id
     item["tg_message_id"] = sent.message_id
 
 
-def check_and_queue_mails(target_chat_id=None):
+def check_and_queue_mails(target_chat_id=None, notify_if_empty=False):
     unread = fetch_unread_mails()
     queued = []
+
     for raw in unread:
         with state_lock:
             if raw["uid"] in seen_uids:
@@ -199,8 +213,24 @@ def check_and_queue_mails(target_chat_id=None):
         send_mail_approval_to_telegram(mail_id, record)
         queued.append(record)
 
-    if target_chat_id is not None and not queued:
-        bot.send_message(target_chat_id, "မဖတ်ရသေးတဲ့ mail အသစ် မရှိပါ။")
+    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    with state_lock:
+        pending_now = sum(1 for m in pending_mails.values() if m["status"] == "pending")
+        last_mail_check.update({
+            "checked_at": now_str,
+            "unread_count": len(queued),
+            "has_mail": len(queued) > 0 or pending_now > 0,
+            "message": (
+                f"Mail အသစ် {len(queued)} စောင် တွေ့ပါတယ်"
+                if queued
+                else "မဖတ်ရသေးတဲ့ mail အသစ် မရှိပါ"
+            ),
+        })
+
+    if not queued and (target_chat_id is not None or notify_if_empty):
+        chat_id = target_chat_id if target_chat_id is not None else MAIL_ADMIN_CHAT_ID
+        bot.send_message(chat_id, f"📭 မဖတ်ရသေးတဲ့ mail အသစ် မရှိပါ။ ({now_str})")
+
     return queued
 
 
@@ -208,8 +238,12 @@ def check_and_queue_mails(target_chat_id=None):
 def cmd_checkmail(message):
     if message.chat.id != MAIL_ADMIN_CHAT_ID:
         return
-    bot.send_message(message.chat.id, "Unread mail တွေ စစ်နေပါတယ်...")
-    threading.Thread(target=check_and_queue_mails, args=(message.chat.id,), daemon=True).start()
+    bot.send_message(message.chat.id, "🔎 Unread mail တွေ စစ်နေပါတယ်...")
+    threading.Thread(
+        target=check_and_queue_mails,
+        args=(message.chat.id, True),
+        daemon=True,
+    ).start()
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith(("approve:", "skip:")))
@@ -230,11 +264,11 @@ def handle_mail_callback(call):
                 record["status"] = "sent"
                 bot.answer_callback_query(call.id, "Reply ပို့ပြီးပါပြီ။")
                 bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
-                bot.send_message(call.message.chat.id, f"Sent reply to {record['from_addr']} (ID: <code>{mail_id}</code>)")
+                bot.send_message(call.message.chat.id, f"✅ Sent reply to {html.escape(record['from_addr'])} (ID: <code>{mail_id}</code>)")
             except Exception as e:
                 record["status"] = "failed"
                 bot.answer_callback_query(call.id, "Send failed")
-                bot.send_message(call.message.chat.id, f"SMTP error ({mail_id}): {e}")
+                bot.send_message(call.message.chat.id, f"❌ SMTP error ({mail_id}): {html.escape(str(e))}")
         else:
             record["status"] = "skipped"
             bot.answer_callback_query(call.id, "Skipped")
@@ -283,91 +317,97 @@ DASHBOARD_HTML = """
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>FINANCIAL MARKET TERMINAL</title>
+  <title>8K FINANCIAL MARKET TERMINAL</title>
   <style>
     :root {
-      --bg: #050914;
-      --panel: linear-gradient(145deg, rgba(16, 26, 48, 0.94), rgba(8, 14, 28, 0.96));
-      --border: rgba(56, 189, 248, 0.22);
-      --neon-green: #10b981;
-      --neon-cyan: #22d3ee;
-      --neon-amber: #f59e0b;
-      --neon-red: #ef4444;
-      --text: #f1f5f9;
+      --bg: #040711;
+      --cyan: #22d3ee;
+      --pink: #ec4899;
+      --violet: #8b5cf6;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --text: #f8fafc;
       --muted: #94a3b8;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 22px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
       color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background:
-        radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.16), transparent 36%),
-        radial-gradient(circle at 85% 15%, rgba(56, 189, 248, 0.18), transparent 40%),
-        radial-gradient(circle at 50% 100%, rgba(139, 92, 246, 0.14), transparent 45%),
+        radial-gradient(circle at 12% 12%, rgba(34, 211, 238, 0.22), transparent 36%),
+        radial-gradient(circle at 88% 18%, rgba(236, 72, 153, 0.20), transparent 38%),
+        radial-gradient(circle at 50% 95%, rgba(139, 92, 246, 0.24), transparent 45%),
         var(--bg);
+      min-height: 100vh;
     }
-    .wrap { max-width: 1180px; margin: 0 auto; }
+    .wrap { max-width: 1220px; margin: 0 auto; }
     .ticker {
-      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-      font-size: 12px; letter-spacing: 0.08em; color: var(--neon-cyan);
-      padding: 10px 14px; border-radius: 999px;
-      background: rgba(15, 23, 42, 0.75); border: 1px solid var(--border);
-      margin-bottom: 18px;
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+      padding: 12px 18px; border-radius: 16px; margin-bottom: 20px;
+      background: linear-gradient(90deg, rgba(34,211,238,0.14), rgba(139,92,246,0.14), rgba(236,72,153,0.14));
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      box-shadow: 0 0 28px rgba(34, 211, 238, 0.16);
+      font-size: 12px; font-weight: 800; letter-spacing: 0.08em; color: #e0f2fe;
     }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 20px; }
     .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 14px;
+      position: relative;
+      border-radius: 18px;
       padding: 18px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 0 24px rgba(34, 211, 238, 0.05);
+      background: linear-gradient(155deg, rgba(15, 23, 42, 0.92), rgba(7, 11, 23, 0.96));
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 24px rgba(139, 92, 246, 0.14);
+      overflow: hidden;
+    }
+    .card::before {
+      content: "";
+      position: absolute; inset: 0 0 auto 0; height: 2px;
+      background: linear-gradient(90deg, var(--cyan), var(--pink), var(--violet));
     }
     .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-    .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.07em; font-weight: 700; }
-    .tag { font-size: 10px; padding: 3px 8px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); color: #cbd5e1; font-weight: 700; }
-    .price { font-size: 32px; font-weight: 800; color: #34d399; text-shadow: 0 0 18px rgba(16, 185, 129, 0.35); margin: 4px 0 10px; }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 800; letter-spacing: 0.04em; }
-    .buy { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.45); }
-    .sell { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(248, 113, 113, 0.45); }
-    .chg { font-size: 13px; font-weight: 700; color: #34d399; }
-    .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; margin-bottom: 18px; }
-    .sec-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-    .live-badge { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: rgba(34, 211, 238, 0.16); color: var(--neon-cyan); border: 1px solid rgba(34, 211, 238, 0.4); font-weight: 700; }
-    ul { margin: 0; padding-left: 18px; line-height: 1.75; color: #e2e8f0; }
-    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
-    th, td { text-align: left; padding: 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); font-size: 13px; }
-    th { color: var(--neon-cyan); font-size: 12px; text-transform: uppercase; }
-    .badge { padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; }
-    .pending { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.45); }
-    .sent { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.45); }
-    .skipped { background: rgba(100, 116, 139, 0.25); color: #cbd5e1; }
-    .failed { background: rgba(239, 68, 68, 0.22); color: #f87171; }
-    .btn {
-      padding: 9px 15px; border: 0; border-radius: 10px; cursor: pointer; font-weight: 700;
-      background: linear-gradient(135deg, #06b6d4, #2563eb); color: #fff;
-      box-shadow: 0 6px 18px rgba(37, 99, 235, 0.35);
+    .label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--cyan); font-weight: 800; }
+    .tag { font-size: 10px; padding: 3px 9px; border-radius: 999px; background: rgba(139, 92, 246, 0.25); color: #f5d0fe; border: 1px solid rgba(236, 72, 153, 0.45); font-weight: 800; }
+    .price {
+      font-size: 34px; font-weight: 900; margin: 4px 0 12px;
+      background: linear-gradient(90deg, #34d399, #22d3ee);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      filter: drop-shadow(0 0 14px rgba(16, 185, 129, 0.35));
     }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .pill {
+      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 900; letter-spacing: 0.05em;
+    }
+    .buy { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.65); box-shadow: 0 0 14px rgba(16, 185, 129, 0.25); }
+    .sell { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.65); box-shadow: 0 0 14px rgba(239, 68, 68, 0.25); }
+    .chg { font-size: 13px; font-weight: 800; color: #f472b6; }
+    .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .sec-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .live-badge { font-size: 11px; padding: 4px 10px; border-radius: 999px; background: rgba(236, 72, 153, 0.2); color: #fbcfe8; border: 1px solid rgba(236, 72, 153, 0.55); font-weight: 800; }
+    ul { margin: 0; padding-left: 18px; line-height: 1.8; color: #e2e8f0; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.18); font-size: 13px; }
+    th { color: #f472b6; font-size: 12px; text-transform: uppercase; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; }
+    .pending { background: rgba(245, 158, 11, 0.22); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.6); }
+    .sent { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.6); }
+    .skipped { background: rgba(100, 116, 139, 0.28); color: #e2e8f0; }
+    .failed { background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
+    .btn {
+      padding: 10px 16px; border: 0; border-radius: 12px; cursor: pointer; font-weight: 800;
+      background: linear-gradient(135deg, #22d3ee, #8b5cf6, #ec4899); color: #fff;
+      box-shadow: 0 0 20px rgba(139, 92, 246, 0.45);
+    }
+    .empty-note { color: #fde68a; font-weight: 700; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="ticker">
-      <span>8K TERMINAL</span>
-      <span>•</span>
-      <span>WTI</span>
-      <span>•</span>
-      <span>BRENT</span>
-      <span>•</span>
-      <span>MOPS MOGAS</span>
-      <span>•</span>
-      <span>MOPS GASOLINE</span>
-      <span>•</span>
-      <span>BTC</span>
-      <span>•</span>
-      <span>ETH</span>
+      <span>⚡ 8K NEON TERMINAL • WTI • BRENT • MOPS MOGAS • MOPS GASOLINE • BTC • ETH</span>
+      <span id="mail-banner">Checking mail status...</span>
     </div>
 
     <div class="grid">
@@ -389,7 +429,7 @@ DASHBOARD_HTML = """
       <div class="card">
         <div class="head"><span class="label">MOPS Gasoline</span><span class="tag">10PPM</span></div>
         <div class="price">$128.26</div>
-        <div class="row"><span class="pill sell">▼ SELL WATCH</span><span class="chg">Ref</span></div>
+        <div class="row"><span class="pill sell">▼ SELL</span><span class="chg">Ref</span></div>
       </div>
       <div class="card">
         <div class="head"><span class="label">BTC</span><span class="tag">USDT</span></div>
@@ -416,7 +456,7 @@ DASHBOARD_HTML = """
           <span class="live-badge">LIVE AI</span>
         </div>
         <ul>
-          <li>BTC &amp; ETH 4H trend: 4H SMA7 vs SMA14 momentum watch</li>
+          <li>BTC &amp; ETH 4H trend: SMA7 / SMA14 momentum watch</li>
           <li>Macro (Fed &amp; US CPI): rate path &amp; liquidity check</li>
           <li>Telegram approval flow: draft replies require manual confirmation</li>
         </ul>
@@ -438,7 +478,7 @@ DASHBOARD_HTML = """
       <div class="sec-title">
         <div>
           <div class="label" style="font-size:14px;">Unread Mail Queue</div>
-          <div id="mail-summary" style="color:#94a3b8; font-size:13px; margin-top:4px;">Loading...</div>
+          <div id="mail-summary" class="empty-note" style="font-size:13px; margin-top:4px;">Loading...</div>
         </div>
         <button class="btn" onclick="refreshMails()">Refresh Now</button>
       </div>
@@ -455,10 +495,22 @@ DASHBOARD_HTML = """
     async function refreshMails() {
       const res = await fetch('/api/mails');
       const data = await res.json();
-      document.getElementById('mail-summary').textContent =
-        `Pending: ${data.pending_count} | Total tracked: ${data.total_count}`;
+      const statusMsg = data.has_mail
+        ? `Pending: ${data.pending_count} | Total tracked: ${data.total_count}`
+        : `မဖတ်ရသေးတဲ့ mail မရှိပါ (Last check: ${data.checked_at})`;
+      document.getElementById('mail-summary').textContent = statusMsg;
+      document.getElementById('mail-banner').textContent = data.has_mail
+        ? `📬 Mail Pending: ${data.pending_count}`
+        : `📭 No Unread Mail`;
+
       const tbody = document.getElementById('mail-rows');
       tbody.innerHTML = '';
+      if (!data.items.length) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td colspan="4" style="color:#94a3b8;">မဖတ်ရသေးတဲ့ mail မရှိပါ။ (${data.checked_at})</td>`;
+        tbody.appendChild(tr);
+        return;
+      }
       data.items.forEach(m => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -502,13 +554,21 @@ def api_mails():
             for m in reversed(list(pending_mails.values()))
         ]
         pending_count = sum(1 for m in items if m["status"] == "pending")
-    return jsonify({"pending_count": pending_count, "total_count": len(items), "items": items})
+        has_mail = pending_count > 0 or len(items) > 0
+        checked_at = last_mail_check["checked_at"]
+    return jsonify({
+        "has_mail": has_mail,
+        "pending_count": pending_count,
+        "total_count": len(items),
+        "checked_at": checked_at,
+        "items": items,
+    })
 
 
 def mail_watcher_loop():
     while True:
         try:
-            check_and_queue_mails()
+            check_and_queue_mails(notify_if_empty=False)
         except Exception as e:
             print(f"[mail_watcher_loop] error: {e}", flush=True)
         time.sleep(MAIL_CHECK_INTERVAL)

@@ -4,6 +4,7 @@ import uuid
 import html
 import email
 import imaplib
+import socket
 import smtplib
 import threading
 import time
@@ -34,7 +35,8 @@ ADMIN_EXTRA_NOTE = os.getenv("ADMIN_EXTRA_NOTE", "(     )").strip() or "(     )"
 
 IMAP_HOST = "imap.gmail.com"
 SMTP_HOST = "smtp.gmail.com"
-SMTP_PORT = 465
+SMTP_SSL_PORT = 465
+SMTP_TLS_PORT = 587
 
 bot = telebot.TeleBot(TG_TOKEN, parse_mode="HTML")
 app = Flask(__name__)
@@ -53,12 +55,14 @@ binance_news_cache = {
     "source": "Fallback",
     "items": [
         {
-            "title": "BTC & ETH 4H momentum watch (SMA7 / SMA14)",
+            "title": "BTC နှင့် ETH 4H လမ်းကြောင်းကို SMA7 / SMA14 ဖြင့် စောင့်ကြည့်နေပါသည်",
+            "orig_title": "BTC & ETH 4H momentum watch (SMA7 / SMA14)",
             "link": "https://www.binance.com/en/square",
             "published": "Live Sync",
         },
         {
-            "title": "Macro watch: US CPI, Fed rates & oil/MOPS correlation",
+            "title": "US CPI၊ Fed အတိုးနှုန်းနှင့် ရေနံ/MOPS ဆက်စပ်မှုကို စောင့်ကြည့်နေပါသည်",
+            "orig_title": "Macro watch: US CPI, Fed rates & oil/MOPS correlation",
             "link": "https://www.coindesk.com/",
             "published": "Live Sync",
         },
@@ -101,34 +105,82 @@ def extract_body(msg):
     return ""
 
 
+def call_gemini(prompt, timeout=20):
+    if not GOOGLE_API_KEY:
+        return ""
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.0-flash:generateContent?key={GOOGLE_API_KEY}"
+    )
+    r = requests.post(
+        url,
+        json={"contents": [{"parts": [{"text": prompt}]}]},
+        timeout=timeout,
+    )
+    r.raise_for_status()
+    data = r.json()
+    return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+
 def generate_draft_reply(sender, subject, body):
     fallback = (
         f"Hello,\n\nThank you for your email regarding \"{subject}\". "
         f"We have received your message and will follow up shortly.\n\nBest regards."
     )
-    if not GOOGLE_API_KEY:
-        return fallback
-
     prompt = (
         "Write a concise, polite email reply in the same language as the email.\n"
         f"From: {sender}\nSubject: {subject}\nBody:\n{body[:1500]}"
     )
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.0-flash:generateContent?key={GOOGLE_API_KEY}"
-    )
     try:
-        r = requests.post(
-            url,
-            json={"contents": [{"parts": [{"text": prompt}]}]},
-            timeout=20,
-        )
-        r.raise_for_status()
-        data = r.json()
-        text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        text = call_gemini(prompt, timeout=20)
         return text or fallback
     except Exception:
         return fallback
+
+
+def translate_headlines_to_myanmar(items):
+    if not items or not GOOGLE_API_KEY:
+        return [
+            {
+                "title": it["title"],
+                "orig_title": it["title"],
+                "link": it["link"],
+                "published": it["published"],
+            }
+            for it in items
+        ]
+
+    numbered = "\n".join(f"{idx + 1}. {it['title']}" for idx, it in enumerate(items))
+    prompt = (
+        "Translate each crypto/finance headline below into natural, accurate Burmese (Myanmar). "
+        "Keep tickers (BTC, ETH, AI, NSA, Fed, CPI) and numbers clear. "
+        "Return ONLY the translated lines, one per line, in the exact same order without numbering.\n\n"
+        f"{numbered}"
+    )
+    try:
+        raw_out = call_gemini(prompt, timeout=25)
+        lines = [ln.strip() for ln in raw_out.splitlines() if ln.strip()]
+        cleaned = [re.sub(r"^\d+[\).\-\s]+", "", ln).strip() for ln in lines]
+        out = []
+        for idx, it in enumerate(items):
+            mm_title = cleaned[idx] if idx < len(cleaned) and cleaned[idx] else it["title"]
+            out.append({
+                "title": mm_title,
+                "orig_title": it["title"],
+                "link": it["link"],
+                "published": it["published"],
+            })
+        return out
+    except Exception:
+        return [
+            {
+                "title": it["title"],
+                "orig_title": it["title"],
+                "link": it["link"],
+                "published": it["published"],
+            }
+            for it in items
+        ]
 
 
 def fetch_binance_updates(limit=6):
@@ -159,14 +211,18 @@ def fetch_binance_updates(limit=6):
             continue
 
     now_str = time.strftime("%Y-%m-%d %H:%M:%S")
-    with state_lock:
-        if collected:
+    if collected:
+        translated = translate_headlines_to_myanmar(collected[:limit])
+        with state_lock:
             binance_news_cache["updated_at"] = now_str
-            binance_news_cache["source"] = used_source or "RSS"
-            binance_news_cache["items"] = collected[:limit]
-        else:
+            binance_news_cache["source"] = f"{used_source} • MM"
+            binance_news_cache["items"] = translated
+    else:
+        with state_lock:
             binance_news_cache["updated_at"] = now_str
             binance_news_cache["source"] = "Cached / Fallback"
+
+    with state_lock:
         return {
             "updated_at": binance_news_cache["updated_at"],
             "source": binance_news_cache["source"],
@@ -220,16 +276,59 @@ def fetch_unread_mails(limit=10):
     return results
 
 
+def _resolve_ipv4_host(host, port):
+    infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+    if not infos:
+        raise OSError(f"No IPv4 address for {host}:{port}")
+    return infos[0][4][0]
+
+
 def send_email_reply(to_addr, subject, reply_text):
+    if not MAIL_USER or not MAIL_APP_PASSWORD:
+        raise RuntimeError("MAIL_USER or MAIL_APP_PASSWORD is missing")
+
     msg = EmailMessage()
     msg["From"] = MAIL_USER
     msg["To"] = to_addr
     msg["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
     msg.set_content(reply_text)
 
-    with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT) as smtp:
-        smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
-        smtp.send_message(msg)
+    errors = []
+
+    # 1) IPv4 SMTP_SSL (465)
+    try:
+        ip4 = _resolve_ipv4_host(SMTP_HOST, SMTP_SSL_PORT)
+        with smtplib.SMTP_SSL(ip4, SMTP_SSL_PORT, timeout=20) as smtp:
+            smtp.ehlo()
+            smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
+            smtp.send_message(msg)
+        return
+    except Exception as e:
+        errors.append(f"SSL465-IPv4: {e}")
+
+    # 2) IPv4 SMTP STARTTLS (587)
+    try:
+        ip4 = _resolve_ipv4_host(SMTP_HOST, SMTP_TLS_PORT)
+        with smtplib.SMTP(ip4, SMTP_TLS_PORT, timeout=20) as smtp:
+            smtp.ehlo()
+            smtp.starttls()
+            smtp.ehlo()
+            smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
+            smtp.send_message(msg)
+        return
+    except Exception as e:
+        errors.append(f"TLS587-IPv4: {e}")
+
+    # 3) Default hostname fallback (465)
+    try:
+        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_SSL_PORT, timeout=20) as smtp:
+            smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
+            smtp.send_message(msg)
+        return
+    except Exception as e:
+        errors.append(f"SSL465-Host: {e}")
+
+    raise RuntimeError(" | ".join(errors))
 
 
 def send_mail_approval_to_telegram(mail_id, item):
@@ -412,9 +511,7 @@ DASHBOARD_HTML = """
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
-      margin: 0;
-      padding: 12px;
-      color: var(--text);
+      margin: 0; padding: 12px; color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background:
         radial-gradient(circle at 8% 10%, rgba(250, 204, 21, 0.20), transparent 36%),
@@ -496,21 +593,16 @@ DASHBOARD_HTML = """
       background: rgba(250, 204, 21, 0.2); color: #fef08a; border: 1px solid rgba(250, 204, 21, 0.6);
     }
     ul { margin: 0; padding-left: 18px; line-height: 1.7; font-size: 13px; color: var(--muted); }
-    .news-list li { margin-bottom: 6px; }
-    .news-list a { color: #93c5fd; text-decoration: none; font-weight: 700; }
+    .news-list li { margin-bottom: 8px; }
+    .news-list a { color: #f8fafc; text-decoration: none; font-weight: 700; }
     .news-list a:hover { color: #fef08a; text-decoration: underline; }
+    .news-orig { display: block; color: #94a3b8; font-size: 11px; margin-top: 2px; }
     .news-meta { color: #86efac; font-size: 11px; margin-left: 4px; }
 
     .admin-box {
-      padding: 12px;
-      border-radius: 12px;
-      background: rgba(59, 130, 246, 0.12);
-      border: 1px solid rgba(250, 204, 21, 0.45);
-      color: #fef08a;
-      font-size: 13px;
-      font-weight: 700;
-      line-height: 1.65;
-      margin-bottom: 10px;
+      padding: 12px; border-radius: 12px;
+      background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(250, 204, 21, 0.45);
+      color: #fef08a; font-size: 13px; font-weight: 700; line-height: 1.65; margin-bottom: 10px;
     }
 
     .mail-head { display: flex; flex-direction: column; gap: 10px; }
@@ -588,11 +680,11 @@ DASHBOARD_HTML = """
     <div class="two-col">
       <div class="card c-yellow">
         <div class="sec-title">
-          <span class="label">Binance Report</span>
+          <span class="label">Binance Report (မြန်မာဘာသာပြန်)</span>
           <span class="live-badge" id="news-meta">LIVE SYNC</span>
         </div>
         <ul class="news-list" id="binance-news-list">
-          <li>Loading live Binance / crypto news...</li>
+          <li>သတင်းများကို မြန်မာဘာသာပြန်နေပါသည်...</li>
         </ul>
       </div>
 
@@ -636,13 +728,16 @@ DASHBOARD_HTML = """
       try {
         const res = await fetch('/api/binance-news');
         const data = await res.json();
-        document.getElementById('news-meta').textContent = `${data.source} • ${data.updated_at.slice(11)}`;
+        document.getElementById('news-meta').textContent = `${data.source} • ${(data.updated_at || '').slice(11)}`;
         const ul = document.getElementById('binance-news-list');
         ul.innerHTML = '';
         (data.items || []).forEach(n => {
           const li = document.createElement('li');
           const safeHref = (n.link || '#').replace(/"/g, '&quot;');
-          li.innerHTML = `<a href="${safeHref}" target="_blank" rel="noopener">${n.title}</a><span class="news-meta">${n.published || ''}</span>`;
+          const origHtml = n.orig_title && n.orig_title !== n.title
+            ? `<span class="news-orig">${n.orig_title}</span>`
+            : '';
+          li.innerHTML = `<a href="${safeHref}" target="_blank" rel="noopener">${n.title}</a><span class="news-meta">${n.published || ''}</span>${origHtml}`;
           ul.appendChild(li);
         });
       } catch (e) {

@@ -7,6 +7,7 @@ import imaplib
 import smtplib
 import threading
 import time
+import xml.etree.ElementTree as ET
 from email.header import decode_header
 from email.message import EmailMessage
 
@@ -24,6 +25,12 @@ MAIL_ADMIN_CHAT_ID = int(
 )
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "").strip()
 MAIL_CHECK_INTERVAL = int(os.getenv("MAIL_CHECK_INTERVAL", "120").strip())
+NEWS_REFRESH_INTERVAL = int(os.getenv("NEWS_REFRESH_INTERVAL", "300").strip())
+
+# Admin Output placeholders: (     ) နေရာတွင် ဖြည့်ရန်
+ADMIN_LOCATION_PLACEHOLDER = os.getenv("ADMIN_LOCATION_PLACEHOLDER", "(     )").strip() or "(     )"
+ADMIN_QR_STATION_COUNT = os.getenv("ADMIN_QR_STATION_COUNT", "၁၉၇၅").strip() or "၁၉၇၅"
+ADMIN_EXTRA_NOTE = os.getenv("ADMIN_EXTRA_NOTE", "(     )").strip() or "(     )"
 
 IMAP_HOST = "imap.gmail.com"
 SMTP_HOST = "smtp.gmail.com"
@@ -40,6 +47,22 @@ last_mail_check = {
     "unread_count": 0,
     "has_mail": False,
     "message": "Not checked yet",
+}
+binance_news_cache = {
+    "updated_at": "Never",
+    "source": "Fallback",
+    "items": [
+        {
+            "title": "BTC & ETH 4H momentum watch (SMA7 / SMA14)",
+            "link": "https://www.binance.com/en/square",
+            "published": "Live Sync",
+        },
+        {
+            "title": "Macro watch: US CPI, Fed rates & oil/MOPS correlation",
+            "link": "https://www.coindesk.com/",
+            "published": "Live Sync",
+        },
+    ],
 }
 
 
@@ -106,6 +129,49 @@ def generate_draft_reply(sender, subject, body):
         return text or fallback
     except Exception:
         return fallback
+
+
+def fetch_binance_updates(limit=6):
+    feeds = [
+        ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+        ("Cointelegraph", "https://cointelegraph.com/rss"),
+    ]
+    collected = []
+    used_source = None
+
+    for source_name, feed_url in feeds:
+        try:
+            r = requests.get(feed_url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+            r.raise_for_status()
+            root = ET.fromstring(r.content)
+            items = []
+            for item in root.findall(".//item")[:limit]:
+                title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "#").strip()
+                pub = (item.findtext("pubDate") or "").strip()
+                if title:
+                    items.append({"title": title, "link": link, "published": pub[:22]})
+            if items:
+                collected = items
+                used_source = source_name
+                break
+        except Exception:
+            continue
+
+    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    with state_lock:
+        if collected:
+            binance_news_cache["updated_at"] = now_str
+            binance_news_cache["source"] = used_source or "RSS"
+            binance_news_cache["items"] = collected[:limit]
+        else:
+            binance_news_cache["updated_at"] = now_str
+            binance_news_cache["source"] = "Cached / Fallback"
+        return {
+            "updated_at": binance_news_cache["updated_at"],
+            "source": binance_news_cache["source"],
+            "items": list(binance_news_cache["items"]),
+        }
 
 
 def fetch_unread_mails(limit=10):
@@ -249,30 +315,46 @@ def cmd_checkmail(message):
 @bot.callback_query_handler(func=lambda call: call.data.startswith(("approve:", "skip:")))
 def handle_mail_callback(call):
     action, mail_id = call.data.split(":", 1)
+
+    def safe_answer(text, show_alert=False):
+        try:
+            bot.answer_callback_query(call.id, text, show_alert=show_alert)
+        except Exception:
+            pass
+
     with state_lock:
         record = pending_mails.get(mail_id)
         if not record:
-            bot.answer_callback_query(call.id, "Mail record မတွေ့ပါ။")
+            safe_answer("Mail record မတွေ့ပါ။")
             return
         if record["status"] != "pending":
-            bot.answer_callback_query(call.id, f"Already {record['status']}")
+            safe_answer(f"Already {record['status']}")
             return
 
         if action == "approve":
             try:
                 send_email_reply(record["from_addr"], record["subject"], record["draft"])
                 record["status"] = "sent"
-                bot.answer_callback_query(call.id, "Reply ပို့ပြီးပါပြီ။")
-                bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
-                bot.send_message(call.message.chat.id, f"Sent reply to {html.escape(record['from_addr'])} (ID: <code>{mail_id}</code>)")
+                safe_answer("Reply ပို့ပြီးပါပြီ။")
+                try:
+                    bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
+                except Exception:
+                    pass
+                bot.send_message(
+                    call.message.chat.id,
+                    f"Sent reply to {html.escape(record['from_addr'])} (ID: <code>{mail_id}</code>)",
+                )
             except Exception as e:
                 record["status"] = "failed"
-                bot.answer_callback_query(call.id, "Send failed")
+                safe_answer("Send failed")
                 bot.send_message(call.message.chat.id, f"SMTP error ({mail_id}): {html.escape(str(e))}")
         else:
             record["status"] = "skipped"
-            bot.answer_callback_query(call.id, "Skipped")
-            bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
+            safe_answer("Skipped")
+            try:
+                bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
+            except Exception:
+                pass
 
 
 def fetch_crypto_prices():
@@ -344,14 +426,9 @@ DASHBOARD_HTML = """
     }
     .wrap { max-width: 1180px; margin: 0 auto; }
 
-    /* Top Quad-Color Bar */
     .ticker {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      padding: 12px 14px;
-      border-radius: 16px;
-      margin-bottom: 14px;
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 12px 14px; border-radius: 16px; margin-bottom: 14px;
       background: linear-gradient(120deg,
         rgba(250, 204, 21, 0.16),
         rgba(34, 197, 94, 0.14),
@@ -362,29 +439,14 @@ DASHBOARD_HTML = """
       box-shadow: 0 0 24px rgba(59, 130, 246, 0.22);
     }
     .ticker-main {
-      font-size: 12px;
-      font-weight: 900;
-      letter-spacing: 0.06em;
+      font-size: 12px; font-weight: 900; letter-spacing: 0.06em;
       background: linear-gradient(90deg, var(--yellow), var(--green), var(--blue), var(--red));
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
     }
-    .ticker-sub {
-      font-size: 12px;
-      font-weight: 700;
-      color: #fef08a;
-    }
+    .ticker-sub { font-size: 12px; font-weight: 700; color: #fef08a; }
 
-    /* Mobile-first Cards Grid */
-    .grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 12px;
-      margin-bottom: 14px;
-    }
-    @media (min-width: 560px) {
-      .grid { grid-template-columns: repeat(2, 1fr); }
-    }
+    .grid { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 14px; }
+    @media (min-width: 560px) { .grid { grid-template-columns: repeat(2, 1fr); } }
     @media (min-width: 980px) {
       body { padding: 22px; }
       .grid { grid-template-columns: repeat(3, 1fr); gap: 14px; }
@@ -392,24 +454,18 @@ DASHBOARD_HTML = """
     }
 
     .card {
-      position: relative;
-      border-radius: 16px;
-      padding: 15px;
+      position: relative; border-radius: 16px; padding: 15px;
       background: linear-gradient(160deg, rgba(15, 23, 42, 0.94), rgba(6, 10, 20, 0.98));
       border: 1px solid rgba(148, 163, 184, 0.28);
       box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
       overflow: hidden;
     }
-    .card.c-yellow { border-color: rgba(250, 204, 21, 0.65); box-shadow: 0 0 18px rgba(250, 204, 21, 0.16); }
-    .card.c-green  { border-color: rgba(34, 197, 94, 0.65); box-shadow: 0 0 18px rgba(34, 197, 94, 0.16); }
-    .card.c-red    { border-color: rgba(239, 68, 68, 0.65); box-shadow: 0 0 18px rgba(239, 68, 68, 0.16); }
-    .card.c-blue   { border-color: rgba(59, 130, 246, 0.70); box-shadow: 0 0 18px rgba(59, 130, 246, 0.18); }
-
+    .card.c-yellow { border-color: rgba(250, 204, 21, 0.65); }
+    .card.c-green  { border-color: rgba(34, 197, 94, 0.65); }
+    .card.c-red    { border-color: rgba(239, 68, 68, 0.65); }
+    .card.c-blue   { border-color: rgba(59, 130, 246, 0.70); }
     .card::before {
-      content: "";
-      position: absolute;
-      inset: 0 0 auto 0;
-      height: 3px;
+      content: ""; position: absolute; inset: 0 0 auto 0; height: 3px;
       background: linear-gradient(90deg, var(--yellow), var(--green), var(--blue), var(--red));
     }
 
@@ -426,22 +482,13 @@ DASHBOARD_HTML = """
     .c-blue .price   { color: #60a5fa; }
 
     .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-    .pill {
-      padding: 5px 11px; border-radius: 999px; font-size: 11px; font-weight: 900; letter-spacing: 0.05em;
-    }
+    .pill { padding: 5px 11px; border-radius: 999px; font-size: 11px; font-weight: 900; letter-spacing: 0.05em; }
     .buy  { background: rgba(34, 197, 94, 0.22); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.75); }
     .sell { background: rgba(239, 68, 68, 0.24); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.75); }
     .chg  { font-size: 12px; font-weight: 800; color: #93c5fd; }
 
-    .two-col {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 12px;
-      margin-bottom: 14px;
-    }
-    @media (min-width: 820px) {
-      .two-col { grid-template-columns: repeat(2, 1fr); gap: 14px; }
-    }
+    .two-col { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 14px; }
+    @media (min-width: 820px) { .two-col { grid-template-columns: repeat(2, 1fr); gap: 14px; } }
 
     .sec-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
     .live-badge {
@@ -449,30 +496,32 @@ DASHBOARD_HTML = """
       background: rgba(250, 204, 21, 0.2); color: #fef08a; border: 1px solid rgba(250, 204, 21, 0.6);
     }
     ul { margin: 0; padding-left: 18px; line-height: 1.7; font-size: 13px; color: var(--muted); }
+    .news-list li { margin-bottom: 6px; }
+    .news-list a { color: #93c5fd; text-decoration: none; font-weight: 700; }
+    .news-list a:hover { color: #fef08a; text-decoration: underline; }
+    .news-meta { color: #86efac; font-size: 11px; margin-left: 4px; }
 
-    .mail-head {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    @media (min-width: 600px) {
-      .mail-head { flex-direction: row; justify-content: space-between; align-items: center; }
-    }
-    .btn {
-      width: 100%;
-      padding: 11px 16px;
-      border: 0;
+    .admin-box {
+      padding: 12px;
       border-radius: 12px;
-      cursor: pointer;
-      font-weight: 900;
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(250, 204, 21, 0.45);
+      color: #fef08a;
       font-size: 13px;
-      color: #050811;
+      font-weight: 700;
+      line-height: 1.65;
+      margin-bottom: 10px;
+    }
+
+    .mail-head { display: flex; flex-direction: column; gap: 10px; }
+    @media (min-width: 600px) { .mail-head { flex-direction: row; justify-content: space-between; align-items: center; } }
+    .btn {
+      width: 100%; padding: 11px 16px; border: 0; border-radius: 12px; cursor: pointer;
+      font-weight: 900; font-size: 13px; color: #050811;
       background: linear-gradient(90deg, var(--yellow), var(--green), #38bdf8);
       box-shadow: 0 6px 18px rgba(59, 130, 246, 0.35);
     }
-    @media (min-width: 600px) {
-      .btn { width: auto; }
-    }
+    @media (min-width: 600px) { .btn { width: auto; } }
 
     .table-wrap { width: 100%; overflow-x: auto; margin-top: 10px; }
     table { width: 100%; border-collapse: collapse; min-width: 480px; }
@@ -540,12 +589,10 @@ DASHBOARD_HTML = """
       <div class="card c-yellow">
         <div class="sec-title">
           <span class="label">Binance Report</span>
-          <span class="live-badge">LIVE AI</span>
+          <span class="live-badge" id="news-meta">LIVE SYNC</span>
         </div>
-        <ul>
-          <li>BTC &amp; ETH 4H trend: SMA7 / SMA14 momentum watch</li>
-          <li>MOPS Mogas updated to $96.89 &amp; $113.44</li>
-          <li>Telegram approval flow: manual confirmation required</li>
+        <ul class="news-list" id="binance-news-list">
+          <li>Loading live Binance / crypto news...</li>
         </ul>
       </div>
 
@@ -554,10 +601,13 @@ DASHBOARD_HTML = """
           <span class="label">Admin Output</span>
           <span class="live-badge">ACTIVE</span>
         </div>
+        <div class="admin-box">
+          လောလောဆယ် {{ admin_location }} မှာ မြန်မာတစ်နိုင်ငံလုံး QR စနစ်ဖြင့်ရောင်းချနေသော စက်သုံးဆီဆိုင်ပေါင်း ({{ admin_qr_count }}) ဆိုင်ရှိနေပါသည်
+        </div>
         <ul>
+          <li>Admin Note: {{ admin_note }}</li>
           <li>Admin Chat ID: {{ admin_chat_id }}</li>
           <li>Mail Account: {{ mail_user }}</li>
-          <li>Controls: Approve &amp; Send / Skip</li>
         </ul>
       </div>
     </div>
@@ -568,7 +618,7 @@ DASHBOARD_HTML = """
           <div class="label" style="font-size:14px;">Unread Mail Queue</div>
           <div id="mail-summary" style="color:#fde047; font-size:12px; font-weight:700; margin-top:4px;">Loading...</div>
         </div>
-        <button class="btn" onclick="refreshMails()">Refresh Now</button>
+        <button class="btn" onclick="refreshAll()">Refresh Now</button>
       </div>
       <div class="table-wrap">
         <table>
@@ -582,6 +632,24 @@ DASHBOARD_HTML = """
   </div>
 
   <script>
+    async function refreshNews() {
+      try {
+        const res = await fetch('/api/binance-news');
+        const data = await res.json();
+        document.getElementById('news-meta').textContent = `${data.source} • ${data.updated_at.slice(11)}`;
+        const ul = document.getElementById('binance-news-list');
+        ul.innerHTML = '';
+        (data.items || []).forEach(n => {
+          const li = document.createElement('li');
+          const safeHref = (n.link || '#').replace(/"/g, '&quot;');
+          li.innerHTML = `<a href="${safeHref}" target="_blank" rel="noopener">${n.title}</a><span class="news-meta">${n.published || ''}</span>`;
+          ul.appendChild(li);
+        });
+      } catch (e) {
+        document.getElementById('news-meta').textContent = 'OFFLINE';
+      }
+    }
+
     async function refreshMails() {
       const res = await fetch('/api/mails');
       const data = await res.json();
@@ -612,8 +680,15 @@ DASHBOARD_HTML = """
         tbody.appendChild(tr);
       });
     }
-    refreshMails();
+
+    function refreshAll() {
+      refreshNews();
+      refreshMails();
+    }
+
+    refreshAll();
     setInterval(refreshMails, 15000);
+    setInterval(refreshNews, 120000);
   </script>
 </body>
 </html>
@@ -628,7 +703,21 @@ def dashboard():
         crypto=crypto,
         admin_chat_id=MAIL_ADMIN_CHAT_ID,
         mail_user=MAIL_USER,
+        admin_location=ADMIN_LOCATION_PLACEHOLDER,
+        admin_qr_count=ADMIN_QR_STATION_COUNT,
+        admin_note=ADMIN_EXTRA_NOTE,
     )
+
+
+@app.route("/api/binance-news")
+def api_binance_news():
+    with state_lock:
+        payload = {
+            "updated_at": binance_news_cache["updated_at"],
+            "source": binance_news_cache["source"],
+            "items": list(binance_news_cache["items"]),
+        }
+    return jsonify(payload)
 
 
 @app.route("/api/mails")
@@ -664,6 +753,15 @@ def mail_watcher_loop():
         time.sleep(MAIL_CHECK_INTERVAL)
 
 
+def news_watcher_loop():
+    while True:
+        try:
+            fetch_binance_updates()
+        except Exception as e:
+            print(f"[news_watcher_loop] error: {e}", flush=True)
+        time.sleep(NEWS_REFRESH_INTERVAL)
+
+
 def polling_loop():
     bot.remove_webhook()
     while True:
@@ -676,6 +774,7 @@ def polling_loop():
 
 if __name__ == "__main__":
     threading.Thread(target=mail_watcher_loop, daemon=True).start()
+    threading.Thread(target=news_watcher_loop, daemon=True).start()
     threading.Thread(target=polling_loop, daemon=True).start()
     port = int(os.getenv("PORT", "10000"))
     app.run(host="0.0.0.0", port=port)

@@ -18,7 +18,7 @@ from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 TG_TOKEN = os.getenv("TG_TOKEN", "").strip()
 MAIL_USER = os.getenv("MAIL_USER", "gravadattha@gmail.com").strip()
 MAIL_APP_PASSWORD = os.getenv("MAIL_APP_PASSWORD", "").replace(" ", "").strip()
-MAIL_ADMIN_CHAT_ID = int(os.getenv("MAIL_ADMIN_CHAT_ID", "1553473784").strip())
+MAIL_ADMIN_CHAT_ID = int(re.sub(r"[^\d-]", "", os.getenv("MAIL_ADMIN_CHAT_ID", "1553473784")) or "1553473784")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "").strip()
 MAIL_CHECK_INTERVAL = int(os.getenv("MAIL_CHECK_INTERVAL", "120").strip())
 
@@ -29,7 +29,6 @@ SMTP_PORT = 465
 bot = telebot.TeleBot(TG_TOKEN, parse_mode="HTML")
 app = Flask(__name__)
 
-# mail_id -> dict(id, uid, from_raw, from_addr, subject, body, draft, status, tg_chat_id, tg_message_id)
 pending_mails = {}
 seen_uids = set()
 state_lock = threading.Lock()
@@ -257,18 +256,24 @@ def fetch_crypto_prices():
         d = r.json()
         btc = d.get("bitcoin", {})
         eth = d.get("ethereum", {})
+        btc_chg = float(btc.get("usd_24h_change", 5.04))
+        eth_chg = float(eth.get("usd_24h_change", 4.41))
         return {
-            "btc_price": f"${btc.get('usd', 51150.0):,.2f}",
-            "btc_chg": f"{btc.get('usd_24h_change', 5.04):+.2f}%",
-            "eth_price": f"${eth.get('usd', 1644.65):,.2f}",
-            "eth_chg": f"{eth.get('usd_24h_change', 4.41):+.2f}%",
+            "btc_price": f"${float(btc.get('usd', 51150.0)):,.2f}",
+            "btc_chg": f"{btc_chg:+.2f}%",
+            "btc_side": "BUY" if btc_chg >= 0 else "SELL",
+            "eth_price": f"${float(eth.get('usd', 1644.65)):,.2f}",
+            "eth_chg": f"{eth_chg:+.2f}%",
+            "eth_side": "BUY" if eth_chg >= 0 else "SELL",
         }
     except Exception:
         return {
             "btc_price": "$51,150.00",
             "btc_chg": "+5.04%",
+            "btc_side": "BUY",
             "eth_price": "$1,644.65",
             "eth_chg": "+4.41%",
+            "eth_side": "BUY",
         }
 
 
@@ -278,91 +283,164 @@ DASHBOARD_HTML = """
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Market & Mail Dashboard</title>
+  <title>FINANCIAL MARKET TERMINAL</title>
   <style>
-    body { font-family: sans-serif; background: #070d19; color: #e2e8f0; margin: 0; padding: 20px; }
-    .wrap { max-width: 1120px; margin: 0 auto; }
-    .top-bar { font-size: 12px; letter-spacing: 0.06em; color: #94a3b8; margin-bottom: 14px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
-    .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; margin-bottom: 18px; }
-    .card { background: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 16px; }
-    .label { font-size: 12px; color: #94a3b8; text-transform: uppercase; }
-    .price { font-size: 28px; font-weight: 700; color: #34d399; margin: 6px 0; }
-    .chg { font-size: 13px; color: #34d399; }
-    .badge { padding: 3px 8px; border-radius: 6px; font-size: 12px; background: #334155; }
-    .pending { background: #ca8a04; color: #0f172a; font-weight: bold; }
-    .sent { background: #16a34a; color: #fff; }
-    .skipped { background: #64748b; color: #fff; }
-    .failed { background: #dc2626; color: #fff; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #1f2937; font-size: 13px; }
-    button { padding: 7px 12px; border: 0; border-radius: 6px; cursor: pointer; font-weight: 600; background: #2563eb; color: #fff; }
-    ul { margin: 8px 0 0 18px; padding: 0; line-height: 1.6; }
+    :root {
+      --bg: #050914;
+      --panel: linear-gradient(145deg, rgba(16, 26, 48, 0.94), rgba(8, 14, 28, 0.96));
+      --border: rgba(56, 189, 248, 0.22);
+      --neon-green: #10b981;
+      --neon-cyan: #22d3ee;
+      --neon-amber: #f59e0b;
+      --neon-red: #ef4444;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 22px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.16), transparent 36%),
+        radial-gradient(circle at 85% 15%, rgba(56, 189, 248, 0.18), transparent 40%),
+        radial-gradient(circle at 50% 100%, rgba(139, 92, 246, 0.14), transparent 45%),
+        var(--bg);
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+    .ticker {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      font-size: 12px; letter-spacing: 0.08em; color: var(--neon-cyan);
+      padding: 10px 14px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.75); border: 1px solid var(--border);
+      margin-bottom: 18px;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 0 24px rgba(34, 211, 238, 0.05);
+    }
+    .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.07em; font-weight: 700; }
+    .tag { font-size: 10px; padding: 3px 8px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); color: #cbd5e1; font-weight: 700; }
+    .price { font-size: 32px; font-weight: 800; color: #34d399; text-shadow: 0 0 18px rgba(16, 185, 129, 0.35); margin: 4px 0 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 800; letter-spacing: 0.04em; }
+    .buy { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.45); }
+    .sell { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(248, 113, 113, 0.45); }
+    .chg { font-size: 13px; font-weight: 700; color: #34d399; }
+    .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .sec-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .live-badge { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: rgba(34, 211, 238, 0.16); color: var(--neon-cyan); border: 1px solid rgba(34, 211, 238, 0.4); font-weight: 700; }
+    ul { margin: 0; padding-left: 18px; line-height: 1.75; color: #e2e8f0; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); font-size: 13px; }
+    th { color: var(--neon-cyan); font-size: 12px; text-transform: uppercase; }
+    .badge { padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .pending { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.45); }
+    .sent { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.45); }
+    .skipped { background: rgba(100, 116, 139, 0.25); color: #cbd5e1; }
+    .failed { background: rgba(239, 68, 68, 0.22); color: #f87171; }
+    .btn {
+      padding: 9px 15px; border: 0; border-radius: 10px; cursor: pointer; font-weight: 700;
+      background: linear-gradient(135deg, #06b6d4, #2563eb); color: #fff;
+      box-shadow: 0 6px 18px rgba(37, 99, 235, 0.35);
+    }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <div class="top-bar">WTI &bull; BRENT &bull; MOPS MOGAS &bull; MOPS GASOLINE &bull; BTC &bull; ETH</div>
+    <div class="ticker">
+      <span>8K TERMINAL</span>
+      <span>•</span>
+      <span>WTI</span>
+      <span>•</span>
+      <span>BRENT</span>
+      <span>•</span>
+      <span>MOPS MOGAS</span>
+      <span>•</span>
+      <span>MOPS GASOLINE</span>
+      <span>•</span>
+      <span>BTC</span>
+      <span>•</span>
+      <span>ETH</span>
+    </div>
 
     <div class="grid">
       <div class="card">
-        <div class="label">WTI (CRUDE)</div>
+        <div class="head"><span class="label">WTI</span><span class="tag">CRUDE</span></div>
         <div class="price">$79.19</div>
-        <div class="chg">Reference</div>
+        <div class="row"><span class="pill buy">▲ BUY</span><span class="chg">Ref</span></div>
       </div>
       <div class="card">
-        <div class="label">Brent (CRUDE)</div>
+        <div class="head"><span class="label">Brent</span><span class="tag">CRUDE</span></div>
         <div class="price">$87.27</div>
-        <div class="chg">Reference</div>
+        <div class="row"><span class="pill buy">▲ BUY</span><span class="chg">Ref</span></div>
       </div>
       <div class="card">
-        <div class="label">MOPS Mogas</div>
+        <div class="head"><span class="label">MOPS Mogas</span><span class="tag">MOPS</span></div>
         <div class="price">$95.70</div>
-        <div class="chg">Reference</div>
+        <div class="row"><span class="pill buy">▲ BUY</span><span class="chg">Ref</span></div>
       </div>
       <div class="card">
-        <div class="label">MOPS Gasoline (10PPM)</div>
+        <div class="head"><span class="label">MOPS Gasoline</span><span class="tag">10PPM</span></div>
         <div class="price">$128.26</div>
-        <div class="chg">Reference</div>
+        <div class="row"><span class="pill sell">▼ SELL WATCH</span><span class="chg">Ref</span></div>
       </div>
       <div class="card">
-        <div class="label">BTC (USDT)</div>
-        <div class="price" id="btc-price">{{ crypto.btc_price }}</div>
-        <div class="chg" id="btc-chg">{{ crypto.btc_chg }}</div>
+        <div class="head"><span class="label">BTC</span><span class="tag">USDT</span></div>
+        <div class="price">{{ crypto.btc_price }}</div>
+        <div class="row">
+          <span class="pill {{ 'buy' if crypto.btc_side == 'BUY' else 'sell' }}">{{ '▲ BUY' if crypto.btc_side == 'BUY' else '▼ SELL' }}</span>
+          <span class="chg">{{ crypto.btc_chg }}</span>
+        </div>
       </div>
       <div class="card">
-        <div class="label">ETH (USDT)</div>
-        <div class="price" id="eth-price">{{ crypto.eth_price }}</div>
-        <div class="chg" id="eth-chg">{{ crypto.eth_chg }}</div>
+        <div class="head"><span class="label">ETH</span><span class="tag">USDT</span></div>
+        <div class="price">{{ crypto.eth_price }}</div>
+        <div class="row">
+          <span class="pill {{ 'buy' if crypto.eth_side == 'BUY' else 'sell' }}">{{ '▲ BUY' if crypto.eth_side == 'BUY' else '▼ SELL' }}</span>
+          <span class="chg">{{ crypto.eth_chg }}</span>
+        </div>
       </div>
     </div>
 
     <div class="two-col">
       <div class="card">
-        <div class="label">Binance Report &bull; Live AI</div>
+        <div class="sec-title">
+          <span class="label">Binance Report</span>
+          <span class="live-badge">LIVE AI</span>
+        </div>
         <ul>
-          <li>BTC &amp; ETH 4H trend / market overview</li>
-          <li>Macro (Fed &amp; US CPI) watch</li>
-          <li>Telegram bot approves &amp; sends email replies</li>
+          <li>BTC &amp; ETH 4H trend: 4H SMA7 vs SMA14 momentum watch</li>
+          <li>Macro (Fed &amp; US CPI): rate path &amp; liquidity check</li>
+          <li>Telegram approval flow: draft replies require manual confirmation</li>
         </ul>
       </div>
       <div class="card">
-        <div class="label">Admin Output</div>
+        <div class="sec-title">
+          <span class="label">Admin Output</span>
+          <span class="live-badge">ACTIVE</span>
+        </div>
         <ul>
-          <li>Admin chat ID: {{ admin_chat_id }}</li>
-          <li>Mail account: {{ mail_user }}</li>
-          <li>Approval channel: Telegram inline buttons</li>
+          <li>Admin Chat ID: {{ admin_chat_id }}</li>
+          <li>Mail Account: {{ mail_user }}</li>
+          <li>Controls: Telegram inline Approve &amp; Send / Skip</li>
         </ul>
       </div>
     </div>
 
     <div class="card">
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+      <div class="sec-title">
         <div>
-          <h3 style="margin:0;">Unread Mail Queue</h3>
+          <div class="label" style="font-size:14px;">Unread Mail Queue</div>
           <div id="mail-summary" style="color:#94a3b8; font-size:13px; margin-top:4px;">Loading...</div>
         </div>
-        <button onclick="refreshMails()">Refresh Now</button>
+        <button class="btn" onclick="refreshMails()">Refresh Now</button>
       </div>
       <table>
         <thead>

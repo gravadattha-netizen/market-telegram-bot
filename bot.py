@@ -25,6 +25,9 @@ MAIL_ADMIN_CHAT_ID = int(
     re.sub(r"[^\d-]", "", os.getenv("MAIL_ADMIN_CHAT_ID", "1553473784")) or "1553473784"
 )
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "").strip()
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
+MAIL_FROM_OVERRIDE = os.getenv("MAIL_FROM_OVERRIDE", "").strip()
+
 MAIL_CHECK_INTERVAL = int(os.getenv("MAIL_CHECK_INTERVAL", "120").strip())
 NEWS_REFRESH_INTERVAL = int(os.getenv("NEWS_REFRESH_INTERVAL", "300").strip())
 
@@ -284,49 +287,65 @@ def _resolve_ipv4_host(host, port):
 
 
 def send_email_reply(to_addr, subject, reply_text):
+    re_subject = subject if subject.lower().startswith("re:") else f"Re: {subject}"
+
+    # 1) Resend HTTPS API (bypasses Render outbound SMTP port blocks)
+    if RESEND_API_KEY:
+        sender = MAIL_FROM_OVERRIDE or "onboarding@resend.dev"
+        payload = {
+            "from": sender,
+            "to": [to_addr],
+            "subject": re_subject,
+            "text": reply_text,
+        }
+        if MAIL_USER:
+            payload["reply_to"] = MAIL_USER
+
+        r = requests.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {RESEND_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=20,
+        )
+        if not r.ok:
+            raise RuntimeError(f"Resend {r.status_code}: {r.text[:300]}")
+        return
+
+    # 2) Fallback SMTP attempts if RESEND_API_KEY is not set
     if not MAIL_USER or not MAIL_APP_PASSWORD:
-        raise RuntimeError("MAIL_USER or MAIL_APP_PASSWORD is missing")
+        raise RuntimeError("RESEND_API_KEY or Gmail SMTP credentials missing")
 
     msg = EmailMessage()
     msg["From"] = MAIL_USER
     msg["To"] = to_addr
-    msg["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
+    msg["Subject"] = re_subject
     msg.set_content(reply_text)
 
     errors = []
-
-    # 1) IPv4 SMTP_SSL (465)
-    try:
-        ip4 = _resolve_ipv4_host(SMTP_HOST, SMTP_SSL_PORT)
-        with smtplib.SMTP_SSL(ip4, SMTP_SSL_PORT, timeout=20) as smtp:
-            smtp.ehlo()
-            smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
-            smtp.send_message(msg)
-        return
-    except Exception as e:
-        errors.append(f"SSL465-IPv4: {e}")
-
-    # 2) IPv4 SMTP STARTTLS (587)
-    try:
-        ip4 = _resolve_ipv4_host(SMTP_HOST, SMTP_TLS_PORT)
-        with smtplib.SMTP(ip4, SMTP_TLS_PORT, timeout=20) as smtp:
-            smtp.ehlo()
-            smtp.starttls()
-            smtp.ehlo()
-            smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
-            smtp.send_message(msg)
-        return
-    except Exception as e:
-        errors.append(f"TLS587-IPv4: {e}")
-
-    # 3) Default hostname fallback (465)
-    try:
-        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_SSL_PORT, timeout=20) as smtp:
-            smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
-            smtp.send_message(msg)
-        return
-    except Exception as e:
-        errors.append(f"SSL465-Host: {e}")
+    for label, port, use_ssl in [
+        ("SSL465-IPv4", SMTP_SSL_PORT, True),
+        ("TLS587-IPv4", SMTP_TLS_PORT, False),
+    ]:
+        try:
+            ip4 = _resolve_ipv4_host(SMTP_HOST, port)
+            if use_ssl:
+                with smtplib.SMTP_SSL(ip4, port, timeout=20) as smtp:
+                    smtp.ehlo()
+                    smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
+                    smtp.send_message(msg)
+            else:
+                with smtplib.SMTP(ip4, port, timeout=20) as smtp:
+                    smtp.ehlo()
+                    smtp.starttls()
+                    smtp.ehlo()
+                    smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
+                    smtp.send_message(msg)
+            return
+        except Exception as e:
+            errors.append(f"{label}: {e}")
 
     raise RuntimeError(" | ".join(errors))
 
@@ -446,7 +465,7 @@ def handle_mail_callback(call):
             except Exception as e:
                 record["status"] = "failed"
                 safe_answer("Send failed")
-                bot.send_message(call.message.chat.id, f"SMTP error ({mail_id}): {html.escape(str(e))}")
+                bot.send_message(call.message.chat.id, f"Mail send error ({mail_id}): {html.escape(str(e))}")
         else:
             record["status"] = "skipped"
             safe_answer("Skipped")

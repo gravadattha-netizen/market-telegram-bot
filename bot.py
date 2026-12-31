@@ -3,15 +3,22 @@ import re
 import requests
 import threading
 import os
+import uuid
+import imaplib
+import smtplib
+import email
+from email.header import decode_header
+from email.mime.text import MIMEText
 import xml.etree.ElementTree as ET
 from flask import Flask, render_template_string, jsonify
 import telebot
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 import google.generativeai as genai
 
 app = Flask('')
 
 # ======= [ CONFIGURATION - TOKENS & KEYS ] =======
-TG_TOKEN = "9247143136:AAFOnZ0KAUL0P4OKzjpdH1dc1ODx1P0xsyo"
+TG_TOKEN = os.getenv("TG_TOKEN", "9247143136:AAFOnZ0KAUL0P4OKzjpdH1dc1ODx1P0xsyo")
 GROUP_CHAT_ID = int(os.getenv("GROUP_CHAT_ID", "0"))
 CRYPTO_PRIVATE_CHAT_ID = int(os.getenv("CRYPTO_PRIVATE_CHAT_ID", "1553473784"))
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "AQ.Ab8RN6K5cRbvxjQPe6adgTp70A0BXd8KanVSF7dHqnnueOJXifQ")
@@ -19,6 +26,12 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "AQ.Ab8RN6K5cRbvxjQPe6adgTp70A0BXd8
 # ======= [ FACEBOOK PAGE AUTO POST CONFIG ] =======
 FB_PAGE_ID = os.getenv("FB_PAGE_ID", "61596981080298")
 FB_PAGE_ACCESS_TOKEN = os.getenv("FB_PAGE_ACCESS_TOKEN", "YOUR_PAGE_ACCESS_TOKEN_HERE")
+
+# ======= [ GMAIL AUTO-READ & APPROVAL CONFIG ] =======
+MAIL_USER = os.getenv("MAIL_USER", "gravadattha@gmail.com")
+MAIL_APP_PASSWORD = os.getenv("MAIL_APP_PASSWORD", "")
+MAIL_CHECK_INTERVAL = int(os.getenv("MAIL_CHECK_INTERVAL", "120"))
+MAIL_ADMIN_CHAT_ID = int(os.getenv("MAIL_ADMIN_CHAT_ID", str(CRYPTO_PRIVATE_CHAT_ID)))
 
 genai.configure(api_key=GOOGLE_API_KEY)
 GEMINI_MODEL = "gemini-2.5-flash"
@@ -39,6 +52,9 @@ MOPS_GASOLINE_TREND = "up"
 # =========================================================
 
 cache_lock = threading.Lock()
+mail_lock = threading.Lock()
+PENDING_EMAILS = {}
+PROCESSED_MSG_IDS = set()
 
 current_market_cache = {
     "prices": {"WTI": 71.70, "BRENT": 76.00},
@@ -426,6 +442,165 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
 bot = telebot.TeleBot(TG_TOKEN)
 
+# ======= [ GMAIL HELPERS ] =======
+def decode_mime_header(value):
+    if not value:
+        return ""
+    parts = decode_header(value)
+    decoded = []
+    for text, charset in parts:
+        if isinstance(text, bytes):
+            decoded.append(text.decode(charset or "utf-8", errors="replace"))
+        else:
+            decoded.append(str(text))
+    return "".join(decoded).strip()
+
+def get_email_body(msg):
+    if msg.is_multipart():
+        for part in msg.walk():
+            ctype = part.get_content_type()
+            cdisp = str(part.get("Content-Disposition") or "")
+            if ctype == "text/plain" and "attachment" not in cdisp:
+                payload = part.get_payload(decode=True)
+                if payload:
+                    return payload.decode(part.get_content_charset() or "utf-8", errors="replace").strip()
+    else:
+        payload = msg.get_payload(decode=True)
+        if payload:
+            return payload.decode(msg.get_content_charset() or "utf-8", errors="replace").strip()
+    return ""
+
+def is_ignorable_email(sender: str, subject: str) -> bool:
+    s_low = (sender or "").lower()
+    sub_low = (subject or "").lower()
+    skip_keywords = [
+        "no-reply", "noreply", "mailer-daemon", "postmaster",
+        "newsletter", "notification", "updates@", "alerts@"
+    ]
+    if MAIL_USER.lower() in s_low:
+        return True
+    if any(k in s_low for k in skip_keywords):
+        return True
+    if "unsubscribe" in sub_low:
+        return True
+    return False
+
+def generate_email_draft(sender: str, subject: str, body: str) -> str:
+    short_body = body[:1500]
+    if GOOGLE_API_KEY and GOOGLE_API_KEY.startswith("AIza"):
+        try:
+            model = genai.GenerativeModel(GEMINI_MODEL)
+            prompt = (
+                f"You are an assistant drafting a polite, concise email reply for {MAIL_USER}.\n"
+                "Rules:\n"
+                "1. If the email does NOT need a reply (e.g. receipt, OTP, promo, automated notice), output exactly: NO_REPLY\n"
+                "2. Otherwise, write ONLY the reply email body in the same language as the sender (Burmese or English). "
+                "Do not invent facts or prices.\n\n"
+                f"From: {sender}\nSubject: {subject}\nBody:\n{short_body}"
+            )
+            res = model.generate_content(prompt)
+            if res and res.text:
+                return res.text.strip()
+        except Exception as e:
+            print(f"Email AI draft error: {e}", flush=True)
+    return "Thank you for your email. I have received your message and will get back to you shortly."
+
+def send_smtp_reply(item: dict, final_body: str):
+    mime = MIMEText(final_body, "plain", "utf-8")
+    mime["From"] = MAIL_USER
+    mime["To"] = item["from_addr"]
+    subj = item["subject"] or "Your email"
+    mime["Subject"] = subj if subj.lower().startswith("re:") else f"Re: {subj}"
+    if item.get("message_id"):
+        mime["In-Reply-To"] = item["message_id"]
+        mime["References"] = item["message_id"]
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
+        smtp.login(MAIL_USER, MAIL_APP_PASSWORD)
+        smtp.send_message(mime)
+
+def notify_telegram_mail_draft(item: dict):
+    if not MAIL_ADMIN_CHAT_ID:
+        return
+    markup = InlineKeyboardMarkup()
+    markup.row(
+        InlineKeyboardButton("✅ Approve & Send", callback_data=f"mail_send:{item['id']}"),
+        InlineKeyboardButton("❌ Skip", callback_data=f"mail_skip:{item['id']}")
+    )
+    text = (
+        "📧 Email အသစ်ဝင်လာပါတယ် (Reply Draft အဆင်သင့်)\n\n"
+        f"ID: {item['id']}\n"
+        f"From: {item['from_addr']}\n"
+        f"Subject: {item['subject']}\n\n"
+        f"📩 Message:\n{item['body'][:400]}\n\n"
+        f"✍️ Proposed Reply:\n{item['draft']}\n\n"
+        f"ပြင်ပြီးပို့ချင်ရင်: /editmail {item['id']} စာသားအသစ်"
+    )
+    bot.send_message(MAIL_ADMIN_CHAT_ID, text, reply_markup=markup)
+
+def check_unread_emails_once():
+    if not MAIL_APP_PASSWORD:
+        return
+    try:
+        mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+        mail.login(MAIL_USER, MAIL_APP_PASSWORD)
+        mail.select("INBOX")
+        status, data = mail.search(None, "UNSEEN")
+        if status != "OK" or not data or not data[0]:
+            mail.logout()
+            return
+
+        for num in data[0].split()[-5:]:
+            res, msg_data = mail.fetch(num, "(RFC822)")
+            if res != "OK" or not msg_data or not msg_data[0]:
+                continue
+            raw_email = msg_data[0][1]
+            msg = email.message_from_bytes(raw_email)
+
+            msg_id = (msg.get("Message-ID") or "").strip()
+            with mail_lock:
+                if msg_id and msg_id in PROCESSED_MSG_IDS:
+                    continue
+
+            sender = decode_mime_header(msg.get("Reply-To") or msg.get("From"))
+            subject = decode_mime_header(msg.get("Subject"))
+            body = get_email_body(msg)
+
+            with mail_lock:
+                if msg_id:
+                    PROCESSED_MSG_IDS.add(msg_id)
+
+            if is_ignorable_email(sender, subject):
+                continue
+
+            draft = generate_email_draft(sender, subject, body)
+            if draft.upper() == "NO_REPLY":
+                continue
+
+            pid = str(uuid.uuid4())[:6]
+            item = {
+                "id": pid,
+                "from_addr": sender,
+                "subject": subject,
+                "body": body,
+                "message_id": msg_id,
+                "draft": draft,
+                "status": "pending",
+            }
+            with mail_lock:
+                PENDING_EMAILS[pid] = item
+
+            notify_telegram_mail_draft(item)
+        mail.logout()
+    except Exception as e:
+        print(f"Email check error: {e}", flush=True)
+
+def mail_watcher_loop():
+    while True:
+        check_unread_emails_once()
+        time.sleep(MAIL_CHECK_INTERVAL)
+
+# ======= [ TRANSLATION & MARKET HELPERS ] =======
 def free_translate_chunk_to_my(text: str) -> str:
     clean = text.strip()
     if not clean:
@@ -779,6 +954,63 @@ def handle_start(m):
     except Exception as e:
         bot.reply_to(m, f"⚠️ Error: {e}")
 
+@bot.message_handler(commands=['checkmail'])
+def handle_checkmail(m):
+    if MAIL_ADMIN_CHAT_ID and m.chat.id != MAIL_ADMIN_CHAT_ID:
+        return
+    threading.Thread(target=check_unread_emails_once, daemon=True).start()
+    bot.reply_to(m, "📧 Inbox ကို စစ်ဆေးနေပါတယ်...")
+
+@bot.message_handler(commands=['editmail'])
+def handle_editmail(m):
+    parts = (m.text or "").split(maxsplit=2)
+    if len(parts) < 3:
+        bot.reply_to(m, "အသုံးပြုပုံ: /editmail <id> <reply စာသားအသစ်>")
+        return
+    pid, new_text = parts[1].strip(), parts[2].strip()
+    with mail_lock:
+        item = PENDING_EMAILS.get(pid)
+        if not item or item["status"] != "pending":
+            bot.reply_to(m, "Pending mail ID မတွေ့ပါ။")
+            return
+        item["draft"] = new_text
+        snapshot = dict(item)
+    notify_telegram_mail_draft(snapshot)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith(("mail_send:", "mail_skip:")))
+def handle_mail_callback(call):
+    action, pid = call.data.split(":", 1)
+    with mail_lock:
+        item = PENDING_EMAILS.get(pid)
+        if not item or item["status"] != "pending":
+            bot.answer_callback_query(call.id, "ဒီ mail ကို လုပ်ဆောင်ပြီးပါပြီ (သို့) မရှိတော့ပါ။")
+            return
+        snapshot = dict(item)
+
+    if action == "mail_skip":
+        with mail_lock:
+            PENDING_EMAILS[pid]["status"] = "skipped"
+        bot.answer_callback_query(call.id, "Skip လုပ်ပြီးပါပြီ။")
+        bot.edit_message_text(
+            f"❌ Skipped Email\nFrom: {snapshot['from_addr']}\nSubject: {snapshot['subject']}",
+            call.message.chat.id,
+            call.message.message_id,
+        )
+        return
+
+    try:
+        send_smtp_reply(snapshot, snapshot["draft"])
+        with mail_lock:
+            PENDING_EMAILS[pid]["status"] = "sent"
+        bot.answer_callback_query(call.id, "✅ Reply ပို့ပြီးပါပြီ!")
+        bot.edit_message_text(
+            f"✅ Reply Sent!\nTo: {snapshot['from_addr']}\nSubject: Re: {snapshot['subject']}\n\n{snapshot['draft']}",
+            call.message.chat.id,
+            call.message.message_id,
+        )
+    except Exception as e:
+        bot.answer_callback_query(call.id, f"Error: {e}")
+
 @bot.message_handler(func=lambda m: True)
 def handle_telegram_updates(m):
     if not m.text:
@@ -859,6 +1091,7 @@ def auto_4h_loop():
 def start_background_services():
     threading.Thread(target=polling_worker, daemon=True).start()
     threading.Thread(target=auto_4h_loop, daemon=True).start()
+    threading.Thread(target=mail_watcher_loop, daemon=True).start()
 
 start_background_services()
 

@@ -229,7 +229,7 @@ def check_and_queue_mails(target_chat_id=None, notify_if_empty=False):
 
     if not queued and (target_chat_id is not None or notify_if_empty):
         chat_id = target_chat_id if target_chat_id is not None else MAIL_ADMIN_CHAT_ID
-        bot.send_message(chat_id, f"📭 မဖတ်ရသေးတဲ့ mail အသစ် မရှိပါ။ ({now_str})")
+        bot.send_message(chat_id, f"မဖတ်ရသေးတဲ့ mail အသစ် မရှိပါ။ ({now_str})")
 
     return queued
 
@@ -238,7 +238,7 @@ def check_and_queue_mails(target_chat_id=None, notify_if_empty=False):
 def cmd_checkmail(message):
     if message.chat.id != MAIL_ADMIN_CHAT_ID:
         return
-    bot.send_message(message.chat.id, "🔎 Unread mail တွေ စစ်နေပါတယ်...")
+    bot.send_message(message.chat.id, "Unread mail တွေ စစ်နေပါတယ်...")
     threading.Thread(
         target=check_and_queue_mails,
         args=(message.chat.id, True),
@@ -264,11 +264,11 @@ def handle_mail_callback(call):
                 record["status"] = "sent"
                 bot.answer_callback_query(call.id, "Reply ပို့ပြီးပါပြီ။")
                 bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=None)
-                bot.send_message(call.message.chat.id, f"✅ Sent reply to {html.escape(record['from_addr'])} (ID: <code>{mail_id}</code>)")
+                bot.send_message(call.message.chat.id, f"Sent reply to {html.escape(record['from_addr'])} (ID: <code>{mail_id}</code>)")
             except Exception as e:
                 record["status"] = "failed"
                 bot.answer_callback_query(call.id, "Send failed")
-                bot.send_message(call.message.chat.id, f"❌ SMTP error ({mail_id}): {html.escape(str(e))}")
+                bot.send_message(call.message.chat.id, f"SMTP error ({mail_id}): {html.escape(str(e))}")
         else:
             record["status"] = "skipped"
             bot.answer_callback_query(call.id, "Skipped")
@@ -313,155 +313,243 @@ def fetch_crypto_prices():
 
 DASHBOARD_HTML = """
 <!doctype html>
-<html>
+<html lang="my">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>8K FINANCIAL MARKET TERMINAL</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>8K QUAD-COLOR MARKET TERMINAL</title>
   <style>
     :root {
-      --bg: #040711;
-      --cyan: #22d3ee;
-      --pink: #ec4899;
-      --violet: #8b5cf6;
-      --green: #10b981;
+      --bg: #050811;
+      --yellow: #facc15;
+      --green: #22c55e;
       --red: #ef4444;
-      --amber: #f59e0b;
+      --blue: #3b82f6;
       --text: #f8fafc;
-      --muted: #94a3b8;
+      --muted: #cbd5e1;
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
       margin: 0;
-      padding: 24px;
+      padding: 12px;
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background:
-        radial-gradient(circle at 12% 12%, rgba(34, 211, 238, 0.22), transparent 36%),
-        radial-gradient(circle at 88% 18%, rgba(236, 72, 153, 0.20), transparent 38%),
-        radial-gradient(circle at 50% 95%, rgba(139, 92, 246, 0.24), transparent 45%),
+        radial-gradient(circle at 8% 10%, rgba(250, 204, 21, 0.20), transparent 36%),
+        radial-gradient(circle at 92% 14%, rgba(59, 130, 246, 0.22), transparent 38%),
+        radial-gradient(circle at 18% 92%, rgba(34, 197, 94, 0.18), transparent 40%),
+        radial-gradient(circle at 86% 88%, rgba(239, 68, 68, 0.18), transparent 42%),
         var(--bg);
       min-height: 100vh;
     }
-    .wrap { max-width: 1220px; margin: 0 auto; }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+
+    /* Top Quad-Color Bar */
     .ticker {
-      display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
-      padding: 12px 18px; border-radius: 16px; margin-bottom: 20px;
-      background: linear-gradient(90deg, rgba(34,211,238,0.14), rgba(139,92,246,0.14), rgba(236,72,153,0.14));
-      border: 1px solid rgba(34, 211, 238, 0.45);
-      box-shadow: 0 0 28px rgba(34, 211, 238, 0.16);
-      font-size: 12px; font-weight: 800; letter-spacing: 0.08em; color: #e0f2fe;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 14px;
+      border-radius: 16px;
+      margin-bottom: 14px;
+      background: linear-gradient(120deg,
+        rgba(250, 204, 21, 0.16),
+        rgba(34, 197, 94, 0.14),
+        rgba(59, 130, 246, 0.18),
+        rgba(239, 68, 68, 0.16)
+      );
+      border: 1.5px solid rgba(250, 204, 21, 0.55);
+      box-shadow: 0 0 24px rgba(59, 130, 246, 0.22);
     }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .ticker-main {
+      font-size: 12px;
+      font-weight: 900;
+      letter-spacing: 0.06em;
+      background: linear-gradient(90deg, var(--yellow), var(--green), var(--blue), var(--red));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .ticker-sub {
+      font-size: 12px;
+      font-weight: 700;
+      color: #fef08a;
+    }
+
+    /* Mobile-first Cards Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    @media (min-width: 560px) {
+      .grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (min-width: 980px) {
+      body { padding: 22px; }
+      .grid { grid-template-columns: repeat(3, 1fr); gap: 14px; }
+      .ticker { flex-direction: row; align-items: center; justify-content: space-between; }
+    }
+
     .card {
       position: relative;
-      border-radius: 18px;
-      padding: 18px;
-      background: linear-gradient(155deg, rgba(15, 23, 42, 0.92), rgba(7, 11, 23, 0.96));
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 24px rgba(139, 92, 246, 0.14);
+      border-radius: 16px;
+      padding: 15px;
+      background: linear-gradient(160deg, rgba(15, 23, 42, 0.94), rgba(6, 10, 20, 0.98));
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
       overflow: hidden;
     }
+    .card.c-yellow { border-color: rgba(250, 204, 21, 0.65); box-shadow: 0 0 18px rgba(250, 204, 21, 0.16); }
+    .card.c-green  { border-color: rgba(34, 197, 94, 0.65); box-shadow: 0 0 18px rgba(34, 197, 94, 0.16); }
+    .card.c-red    { border-color: rgba(239, 68, 68, 0.65); box-shadow: 0 0 18px rgba(239, 68, 68, 0.16); }
+    .card.c-blue   { border-color: rgba(59, 130, 246, 0.70); box-shadow: 0 0 18px rgba(59, 130, 246, 0.18); }
+
     .card::before {
       content: "";
-      position: absolute; inset: 0 0 auto 0; height: 2px;
-      background: linear-gradient(90deg, var(--cyan), var(--pink), var(--violet));
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--yellow), var(--green), var(--blue), var(--red));
     }
-    .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-    .label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--cyan); font-weight: 800; }
-    .tag { font-size: 10px; padding: 3px 9px; border-radius: 999px; background: rgba(139, 92, 246, 0.25); color: #f5d0fe; border: 1px solid rgba(236, 72, 153, 0.45); font-weight: 800; }
-    .price {
-      font-size: 34px; font-weight: 900; margin: 4px 0 12px;
-      background: linear-gradient(90deg, #34d399, #22d3ee);
-      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-      filter: drop-shadow(0 0 14px rgba(16, 185, 129, 0.35));
+
+    .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .label { font-size: 12px; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; color: var(--yellow); }
+    .tag {
+      font-size: 10px; font-weight: 800; padding: 3px 8px; border-radius: 999px;
+      background: rgba(59, 130, 246, 0.22); color: #bfdbfe; border: 1px solid rgba(59, 130, 246, 0.55);
     }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .price { font-size: 30px; font-weight: 900; margin: 4px 0 10px; color: #ffffff; }
+    .c-yellow .price { color: var(--yellow); }
+    .c-green .price  { color: #4ade80; }
+    .c-red .price    { color: #f87171; }
+    .c-blue .price   { color: #60a5fa; }
+
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .pill {
-      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 900; letter-spacing: 0.05em;
+      padding: 5px 11px; border-radius: 999px; font-size: 11px; font-weight: 900; letter-spacing: 0.05em;
     }
-    .buy { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.65); box-shadow: 0 0 14px rgba(16, 185, 129, 0.25); }
-    .sell { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.65); box-shadow: 0 0 14px rgba(239, 68, 68, 0.25); }
-    .chg { font-size: 13px; font-weight: 800; color: #f472b6; }
-    .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; margin-bottom: 20px; }
-    .sec-title { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-    .live-badge { font-size: 11px; padding: 4px 10px; border-radius: 999px; background: rgba(236, 72, 153, 0.2); color: #fbcfe8; border: 1px solid rgba(236, 72, 153, 0.55); font-weight: 800; }
-    ul { margin: 0; padding-left: 18px; line-height: 1.8; color: #e2e8f0; }
-    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
-    th, td { text-align: left; padding: 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.18); font-size: 13px; }
-    th { color: #f472b6; font-size: 12px; text-transform: uppercase; }
-    .badge { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; }
-    .pending { background: rgba(245, 158, 11, 0.22); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.6); }
-    .sent { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.6); }
-    .skipped { background: rgba(100, 116, 139, 0.28); color: #e2e8f0; }
-    .failed { background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
+    .buy  { background: rgba(34, 197, 94, 0.22); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.75); }
+    .sell { background: rgba(239, 68, 68, 0.24); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.75); }
+    .chg  { font-size: 12px; font-weight: 800; color: #93c5fd; }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    @media (min-width: 820px) {
+      .two-col { grid-template-columns: repeat(2, 1fr); gap: 14px; }
+    }
+
+    .sec-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .live-badge {
+      font-size: 10px; font-weight: 900; padding: 4px 9px; border-radius: 999px;
+      background: rgba(250, 204, 21, 0.2); color: #fef08a; border: 1px solid rgba(250, 204, 21, 0.6);
+    }
+    ul { margin: 0; padding-left: 18px; line-height: 1.7; font-size: 13px; color: var(--muted); }
+
+    .mail-head {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    @media (min-width: 600px) {
+      .mail-head { flex-direction: row; justify-content: space-between; align-items: center; }
+    }
     .btn {
-      padding: 10px 16px; border: 0; border-radius: 12px; cursor: pointer; font-weight: 800;
-      background: linear-gradient(135deg, #22d3ee, #8b5cf6, #ec4899); color: #fff;
-      box-shadow: 0 0 20px rgba(139, 92, 246, 0.45);
+      width: 100%;
+      padding: 11px 16px;
+      border: 0;
+      border-radius: 12px;
+      cursor: pointer;
+      font-weight: 900;
+      font-size: 13px;
+      color: #050811;
+      background: linear-gradient(90deg, var(--yellow), var(--green), #38bdf8);
+      box-shadow: 0 6px 18px rgba(59, 130, 246, 0.35);
     }
-    .empty-note { color: #fde68a; font-weight: 700; }
+    @media (min-width: 600px) {
+      .btn { width: auto; }
+    }
+
+    .table-wrap { width: 100%; overflow-x: auto; margin-top: 10px; }
+    table { width: 100%; border-collapse: collapse; min-width: 480px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.2); font-size: 12px; }
+    th { color: var(--yellow); text-transform: uppercase; letter-spacing: 0.06em; }
+    .badge { padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; }
+    .pending { background: rgba(250, 204, 21, 0.22); color: #fef08a; border: 1px solid rgba(250, 204, 21, 0.65); }
+    .sent    { background: rgba(34, 197, 94, 0.22); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.65); }
+    .skipped { background: rgba(59, 130, 246, 0.22); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.65); }
+    .failed  { background: rgba(239, 68, 68, 0.24); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.65); }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="ticker">
-      <span>⚡ 8K NEON TERMINAL • WTI • BRENT • MOPS MOGAS • MOPS GASOLINE • BTC • ETH</span>
-      <span id="mail-banner">Checking mail status...</span>
+      <div class="ticker-main">8K QUAD TERMINAL • WTI • BRENT • MOPS MOGAS ($96.89 / $113.44) • BTC • ETH</div>
+      <div class="ticker-sub" id="mail-banner">Checking mail status...</div>
     </div>
 
     <div class="grid">
-      <div class="card">
+      <div class="card c-yellow">
         <div class="head"><span class="label">WTI</span><span class="tag">CRUDE</span></div>
         <div class="price">$79.19</div>
-        <div class="row"><span class="pill buy">▲ BUY</span><span class="chg">Ref</span></div>
+        <div class="row"><span class="pill buy">BUY</span><span class="chg">Ref</span></div>
       </div>
-      <div class="card">
+
+      <div class="card c-green">
         <div class="head"><span class="label">Brent</span><span class="tag">CRUDE</span></div>
         <div class="price">$87.27</div>
-        <div class="row"><span class="pill buy">▲ BUY</span><span class="chg">Ref</span></div>
+        <div class="row"><span class="pill buy">BUY</span><span class="chg">Ref</span></div>
       </div>
-      <div class="card">
-        <div class="head"><span class="label">MOPS Mogas</span><span class="tag">MOPS</span></div>
-        <div class="price">$95.70</div>
-        <div class="row"><span class="pill buy">▲ BUY</span><span class="chg">Ref</span></div>
+
+      <div class="card c-blue">
+        <div class="head"><span class="label">MOPS Mogas (A)</span><span class="tag">MOPS</span></div>
+        <div class="price">$96.89</div>
+        <div class="row"><span class="pill buy">BUY</span><span class="chg">Updated</span></div>
       </div>
-      <div class="card">
-        <div class="head"><span class="label">MOPS Gasoline</span><span class="tag">10PPM</span></div>
-        <div class="price">$128.26</div>
-        <div class="row"><span class="pill sell">▼ SELL</span><span class="chg">Ref</span></div>
+
+      <div class="card c-red">
+        <div class="head"><span class="label">MOPS Mogas (B)</span><span class="tag">MOPS</span></div>
+        <div class="price">$113.44</div>
+        <div class="row"><span class="pill sell">SELL WATCH</span><span class="chg">Updated</span></div>
       </div>
-      <div class="card">
+
+      <div class="card c-green">
         <div class="head"><span class="label">BTC</span><span class="tag">USDT</span></div>
         <div class="price">{{ crypto.btc_price }}</div>
         <div class="row">
-          <span class="pill {{ 'buy' if crypto.btc_side == 'BUY' else 'sell' }}">{{ '▲ BUY' if crypto.btc_side == 'BUY' else '▼ SELL' }}</span>
+          <span class="pill {{ 'buy' if crypto.btc_side == 'BUY' else 'sell' }}">{{ crypto.btc_side }}</span>
           <span class="chg">{{ crypto.btc_chg }}</span>
         </div>
       </div>
-      <div class="card">
+
+      <div class="card c-blue">
         <div class="head"><span class="label">ETH</span><span class="tag">USDT</span></div>
         <div class="price">{{ crypto.eth_price }}</div>
         <div class="row">
-          <span class="pill {{ 'buy' if crypto.eth_side == 'BUY' else 'sell' }}">{{ '▲ BUY' if crypto.eth_side == 'BUY' else '▼ SELL' }}</span>
+          <span class="pill {{ 'buy' if crypto.eth_side == 'BUY' else 'sell' }}">{{ crypto.eth_side }}</span>
           <span class="chg">{{ crypto.eth_chg }}</span>
         </div>
       </div>
     </div>
 
     <div class="two-col">
-      <div class="card">
+      <div class="card c-yellow">
         <div class="sec-title">
           <span class="label">Binance Report</span>
           <span class="live-badge">LIVE AI</span>
         </div>
         <ul>
           <li>BTC &amp; ETH 4H trend: SMA7 / SMA14 momentum watch</li>
-          <li>Macro (Fed &amp; US CPI): rate path &amp; liquidity check</li>
-          <li>Telegram approval flow: draft replies require manual confirmation</li>
+          <li>MOPS Mogas updated to $96.89 &amp; $113.44</li>
+          <li>Telegram approval flow: manual confirmation required</li>
         </ul>
       </div>
-      <div class="card">
+
+      <div class="card c-blue">
         <div class="sec-title">
           <span class="label">Admin Output</span>
           <span class="live-badge">ACTIVE</span>
@@ -469,25 +557,27 @@ DASHBOARD_HTML = """
         <ul>
           <li>Admin Chat ID: {{ admin_chat_id }}</li>
           <li>Mail Account: {{ mail_user }}</li>
-          <li>Controls: Telegram inline Approve &amp; Send / Skip</li>
+          <li>Controls: Approve &amp; Send / Skip</li>
         </ul>
       </div>
     </div>
 
-    <div class="card">
-      <div class="sec-title">
+    <div class="card c-green">
+      <div class="mail-head">
         <div>
           <div class="label" style="font-size:14px;">Unread Mail Queue</div>
-          <div id="mail-summary" class="empty-note" style="font-size:13px; margin-top:4px;">Loading...</div>
+          <div id="mail-summary" style="color:#fde047; font-size:12px; font-weight:700; margin-top:4px;">Loading...</div>
         </div>
         <button class="btn" onclick="refreshMails()">Refresh Now</button>
       </div>
-      <table>
-        <thead>
-          <tr><th>ID</th><th>From</th><th>Subject</th><th>Status</th></tr>
-        </thead>
-        <tbody id="mail-rows"></tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>ID</th><th>From</th><th>Subject</th><th>Status</th></tr>
+          </thead>
+          <tbody id="mail-rows"></tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -500,14 +590,14 @@ DASHBOARD_HTML = """
         : `မဖတ်ရသေးတဲ့ mail မရှိပါ (Last check: ${data.checked_at})`;
       document.getElementById('mail-summary').textContent = statusMsg;
       document.getElementById('mail-banner').textContent = data.has_mail
-        ? `📬 Mail Pending: ${data.pending_count}`
-        : `📭 No Unread Mail`;
+        ? `Mail Pending: ${data.pending_count}`
+        : `No Unread Mail`;
 
       const tbody = document.getElementById('mail-rows');
       tbody.innerHTML = '';
       if (!data.items.length) {
         const tr = document.createElement('tr');
-        tr.innerHTML = `<td colspan="4" style="color:#94a3b8;">မဖတ်ရသေးတဲ့ mail မရှိပါ။ (${data.checked_at})</td>`;
+        tr.innerHTML = `<td colspan="4" style="color:#cbd5e1;">မဖတ်ရသေးတဲ့ mail မရှိပါ။ (${data.checked_at})</td>`;
         tbody.appendChild(tr);
         return;
       }
